@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	basePath      = "/api/v1/ext"
+	basePath      = "/ext" // under the API root, e.g. https://api.satsio.com/api/v1
 	maxRecvWindow = 60 * time.Second
 )
 
@@ -33,6 +33,7 @@ type Client struct {
 	secret     string
 	http       *http.Client
 	recvWindow time.Duration // 0 means the server default (5 s)
+	header     http.Header   // extra headers for every request, from WithHeader
 	offsetMs   atomic.Int64  // server clock minus local clock, set by SyncTime
 	now        func() time.Time
 }
@@ -51,17 +52,34 @@ func WithHTTPClient(h *http.Client) Option {
 	return func(c *Client) { c.http = h }
 }
 
+// WithHeader adds a header to every request, e.g. credentials for a proxy in
+// front of the API such as Cloudflare Access ("CF-Access-Client-Id", or
+// "Cookie" with "CF_Authorization=..."). It cannot replace the signing
+// headers.
+func WithHeader(name, value string) Option {
+	return func(c *Client) {
+		if c.header == nil {
+			c.header = http.Header{}
+		}
+		c.header.Add(name, value)
+	}
+}
+
 // WithRecvWindow sets how old a signed request may be when it reaches the
 // server (X-RECV-WINDOW). The server default is 5 s; the maximum is 60 s.
 func WithRecvWindow(d time.Duration) Option {
 	return func(c *Client) { c.recvWindow = d }
 }
 
-// New returns a client for baseURL, e.g. "https://exchange.example".
+// DefaultURL is the Satsio API root to pass to New.
+const DefaultURL = "https://api.satsio.com/api/v1"
+
+// New returns a client for the API root baseURL, normally DefaultURL. The
+// client calls the external API under it, at baseURL + "/ext".
 func New(baseURL string, opts ...Option) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("satsio: base URL must be http(s)://host, got %q", baseURL)
+		return nil, fmt.Errorf("satsio: base URL must be like %s, got %q", DefaultURL, baseURL)
 	}
 	c := &Client{baseURL: strings.TrimRight(baseURL, "/"), http: http.DefaultClient, now: time.Now}
 	for _, o := range opts {
@@ -112,6 +130,11 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		return nil
 	}
 	if err := json.Unmarshal(data, out); err != nil {
+		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")) {
+			// A login or block page from a proxy, e.g. Cloudflare Access after a redirect.
+			return fmt.Errorf("satsio: %s %s: got an HTML page, not JSON (HTTP %d from %s); a proxy such as Cloudflare Access may need credentials, see WithHeader",
+				method, path, resp.StatusCode, resp.Request.URL.Host)
+		}
 		return fmt.Errorf("satsio: decode %s %s: %w", method, path, err)
 	}
 	return nil
@@ -138,6 +161,9 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("satsio: build request: %w", err)
+	}
+	for k, v := range c.header {
+		req.Header[k] = v
 	}
 	req.Header.Set("Accept", "application/json")
 	if raw != nil {

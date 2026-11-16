@@ -47,7 +47,7 @@ sdk-go/
 ## 3. Core client (`client.go`, `sign.go`)
 
 ```go
-c := satsio.New("https://exchange.example",
+c := satsio.New(satsio.DefaultURL, // https://api.satsio.com/api/v1
     satsio.WithAPIKey(key, secret),          // optional: public-only without it
     satsio.WithHTTPClient(httpClient),       // optional
     satsio.WithRecvWindow(10*time.Second))   // optional, max 60s
@@ -141,8 +141,9 @@ Guard: `CancelOrder` / `Order` with an empty symbol or `orderID == 0` return an
 error locally. The routes file warns that an empty ID path can hit a broader
 cancel route.
 
-Paging: the SDK's `Page` is always 1-based. `/orders/open` counts from 1, but
-`/orders/history` and `/trades/my` count from 0, so the SDK subtracts 1 there.
+Paging: every list route counts pages from 1 (`request.Paginate` turns page N
+into offset N−1), and so does the SDK's `Page`. Found on stage: an earlier
+version wrongly subtracted 1 for history and trades.
 `/trades/my` takes `from`/`to` as RFC 3339; `/orders/history` as Unix seconds.
 
 Enums as typed strings: `Side` (`Buy`, `Sell`), `OrderType` (`LimitOrder`,
@@ -200,7 +201,6 @@ Status (2026-11-16): steps 1–6 done; step 7 tagged locally, not pushed.
 ## 9. Open questions
 
 - Public or private Go module? Decides whether bot authors can `go get` it.
-- Base URL for production / stage to put in the README.
 - Add batch orders and `clientOrderId` once the backend has them
   (listed as 🆕 / skipped in `docs/backend/external-trading-api.md`).
 - Response shapes for routes that reuse web handlers can change when the web

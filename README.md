@@ -4,7 +4,7 @@ A Go client for the Satsio external trading API (`/api/v1/ext`). It signs
 requests for you, decodes replies into typed structs, and reads the live
 order and balance streams.
 
-The full API reference is at `https://<exchange>/api/v1/ext/docs`.
+The full API reference is at `https://api.satsio.com/api/v1/ext/docs`.
 
 ```bash
 go get github.com/Satsio-org/sdk-go
@@ -17,7 +17,7 @@ amount and fee is a `decimal.Decimal`, never a `float64`.
 ## Quick start
 
 ```go
-c, err := satsio.New("https://exchange.example",
+c, err := satsio.New(satsio.DefaultURL,
     satsio.WithAPIKey(os.Getenv("SATSIO_KEY"), os.Getenv("SATSIO_SECRET")))
 if err != nil { log.Fatal(err) }
 
@@ -40,9 +40,9 @@ _, err = c.CancelOrder(ctx, "BTC_USDT", order.OrderID)
 
 For public market data only, leave out `WithAPIKey`.
 
-[`examples/bot`](examples/bot/main.go) is a runnable bot. It reads market
-data and balances and watches the order stream. With `-trade`, it also places
-and cancels one order.
+[`examples/`](examples/README.md) has a program you can run for each area:
+market data, account, orders, wallet and streams. There is also a small bot
+that uses all of them.
 
 ## API keys
 
@@ -81,6 +81,21 @@ whose timestamp is more than 5 s old or more than 1 s in the future.
 
 To sign requests yourself, `satsio.Sign` builds the `X-SIGNATURE` value.
 
+## Behind a proxy
+
+`WithHeader` adds a header to every request. Use it for a proxy that needs
+credentials, such as Cloudflare Access on a test server:
+
+```go
+c, err := satsio.New(url,
+    satsio.WithAPIKey(key, secret),
+    satsio.WithHeader("CF-Access-Client-Id", cfID),
+    satsio.WithHeader("CF-Access-Client-Secret", cfSecret))
+```
+
+If such a proxy answers with its login page, calls fail with "got an HTML
+page, not JSON".
+
 ## Errors
 
 A reply that is not 2xx becomes an `*APIError`. It has the HTTP status, the
@@ -106,7 +121,8 @@ safe:
   the second is refused (`IsDuplicateWithdraw`), so it never pays out twice.
 - **Fee changes:** if the fee changed since `EstimateWithdraw`, the server
   refuses with `CodeWithdrawFeeChanged`, and `apiErr.Details` holds the new
-  fee. Estimate again, then retry.
+  fee. Estimate again, then retry with a **new** `ClientWithdrawID`. The
+  server has already used up the old one, so the old ID would get a 409.
 
 ## Withdrawals
 
@@ -163,6 +179,19 @@ example, a market's `LastPrice` is missing until the market has traded. Check
 go test -race ./...
 ```
 
-The tests run against fake servers that check signatures the same way the
+To run read-only checks against a real server (stage is behind Cloudflare
+Access, so also pass its `CF_Authorization` cookie, or a service token in
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`):
+
+```bash
+SATSIO_URL=https://api.abtas.store/api/v1 SATSIO_CF_AUTH=... \
+SATSIO_KEY=... SATSIO_SECRET=... go test -tags=stage -run Stage -v .
+```
+
+They never place orders or move funds. Without `SATSIO_KEY`, only the public
+checks run. [`stage_test.go`](stage_test.go) also shows how to add headers to
+every request through `WithHTTPClient`.
+
+The unit tests run against fake servers that check signatures the same way the
 backend does (`backend/internal/delivery/http/middleware/apikey.go`). Their
 reply bodies are copied from the backend's handlers.

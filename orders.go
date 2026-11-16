@@ -184,12 +184,13 @@ func (c *Client) Order(ctx context.Context, symbol string, orderID uint64) (Orde
 
 // OpenOrders lists open orders.
 func (c *Client) OpenOrders(ctx context.Context, f OrderFilter) (Page[Order], error) {
-	return list[Order](ctx, c, "/orders/open", f.query(false))
+	return list[Order](ctx, c, "/orders/open", f.query())
 }
 
-// OrderHistory lists closed orders.
+// OrderHistory lists the caller's orders, open and closed, newest first. Set
+// f.Status to narrow it, e.g. StatusFilled or StatusCanceled.
 func (c *Client) OrderHistory(ctx context.Context, f OrderFilter) (Page[Order], error) {
-	return list[Order](ctx, c, "/orders/history", f.query(true))
+	return list[Order](ctx, c, "/orders/history", f.query())
 }
 
 // MyTrades lists the caller's fills.
@@ -207,13 +208,11 @@ func (c *Client) MyTrades(ctx context.Context, f TradeFilter) (Page[Trade], erro
 	if !f.To.IsZero() {
 		q.Set("to", f.To.UTC().Format(time.RFC3339))
 	}
-	setPage(q, f.Page, f.Limit, true)
+	setPage(q, f.Page, f.Limit)
 	return list[Trade](ctx, c, "/trades/my", q)
 }
 
-// query builds the query string. zeroBasedPage: /orders/history counts pages
-// from 0, /orders/open from 1.
-func (f OrderFilter) query(zeroBasedPage bool) url.Values {
+func (f OrderFilter) query() url.Values {
 	q := url.Values{}
 	setIf(q, "symbol", f.Symbol)
 	setIf(q, "side", string(f.Side))
@@ -225,7 +224,7 @@ func (f OrderFilter) query(zeroBasedPage bool) url.Values {
 	if !f.To.IsZero() {
 		q.Set("to", strconv.FormatInt(f.To.Unix(), 10))
 	}
-	setPage(q, f.Page, f.Limit, zeroBasedPage)
+	setPage(q, f.Page, f.Limit)
 	return q
 }
 
@@ -235,12 +234,10 @@ func setIf(q url.Values, k, v string) {
 	}
 }
 
-// setPage sends the 1-based page the way the route counts pages.
-func setPage(q url.Values, page, limit int, zeroBased bool) {
+// setPage sends the page and limit. Every list route counts pages from 1,
+// and reads a missing page as 1.
+func setPage(q url.Values, page, limit int) {
 	if page > 1 {
-		if zeroBased {
-			page--
-		}
 		q.Set("page", strconv.Itoa(page))
 	}
 	if limit > 0 {

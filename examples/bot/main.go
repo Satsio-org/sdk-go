@@ -1,7 +1,7 @@
 // Command bot shows the SDK end to end: market data, balances, a live order
 // stream, and (with -trade) placing and cancelling an order.
 //
-//	SATSIO_URL=https://exchange.example SATSIO_KEY=... SATSIO_SECRET=... \
+//	SATSIO_URL=https://api.satsio.com/api/v1 SATSIO_KEY=... SATSIO_SECRET=... \
 //	  go run ./examples/bot -symbol BTC_USDT
 //
 // With -trade it places a post-only buy at half the best bid, so it rests in
@@ -21,18 +21,18 @@ import (
 	"github.com/shopspring/decimal"
 
 	satsio "github.com/Satsio-org/sdk-go"
+	"github.com/Satsio-org/sdk-go/examples/internal/setup"
 )
 
 func main() {
-	symbol := flag.String("symbol", "BTC_USDT", "market to use")
+	symbol := flag.String("symbol", "ETH_USDT", "market to use")
 	trade := flag.Bool("trade", false, "place and cancel one post-only order")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	c, err := satsio.New(os.Getenv("SATSIO_URL"),
-		satsio.WithAPIKey(os.Getenv("SATSIO_KEY"), os.Getenv("SATSIO_SECRET")))
+	c, err := setup.Client()
 	if err != nil {
 		log.Fatal(err)
 	}

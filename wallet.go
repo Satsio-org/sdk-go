@@ -84,12 +84,14 @@ type WithdrawRequest struct {
 	ToAddress string
 	Amount    decimal.Decimal
 	// ExpectedFee is WithdrawEstimate.Fee. If the fee has changed since, the
-	// server refuses with CodeWithdrawFeeChanged; estimate again.
+	// server refuses with CodeWithdrawFeeChanged and the ID is used up:
+	// estimate again and send with a new ClientWithdrawID.
 	ExpectedFee decimal.Decimal
 	Memo        string // for networks that need one
 	// ClientWithdrawID is your own ID, 1 to 64 characters. The same ID within
 	// 24 hours is refused (IsDuplicateWithdraw), so a resent request cannot
-	// pay out twice. Reuse it when retrying after a timeout.
+	// pay out twice. Reuse it only when retrying after no reply (a timeout);
+	// any refusal from the server needs a new ID.
 	ClientWithdrawID string
 }
 
@@ -160,6 +162,6 @@ func (f WalletFilter) query() url.Values {
 	if !f.To.IsZero() {
 		q.Set("to", f.To.UTC().Format(time.RFC3339))
 	}
-	setPage(q, f.Page, f.Limit, false)
+	setPage(q, f.Page, f.Limit)
 	return q
 }

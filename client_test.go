@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,7 +53,7 @@ func newTestClient(t *testing.T, h http.HandlerFunc, opts ...Option) *Client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	c, err := New(srv.URL, append([]Option{WithAPIKey(testKey, testSecret)}, opts...)...)
+	c, err := New(srv.URL+"/api/v1", append([]Option{WithAPIKey(testKey, testSecret)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,17 +176,43 @@ func TestNewValidates(t *testing.T) {
 		url  string
 		opts []Option
 	}{
-		{"exchange.example", nil},
-		{"ftp://exchange.example", nil},
-		{"https://exchange.example", []Option{WithRecvWindow(61 * time.Second)}},
-		{"https://exchange.example", []Option{WithAPIKey("k", "")}},
+		{"api.satsio.com/api/v1", nil},
+		{"ftp://api.satsio.com/api/v1", nil},
+		{"https://api.satsio.com/api/v1", []Option{WithRecvWindow(61 * time.Second)}},
+		{"https://api.satsio.com/api/v1", []Option{WithAPIKey("k", "")}},
 	}
 	for _, b := range bad {
 		if _, err := New(b.url, b.opts...); err == nil {
 			t.Errorf("New(%q) accepted bad input", b.url)
 		}
 	}
-	if _, err := New("https://exchange.example/", WithAPIKey("k", "s"), WithRecvWindow(time.Minute)); err != nil {
+	if _, err := New("https://api.satsio.com/api/v1/", WithAPIKey("k", "s"), WithRecvWindow(time.Minute)); err != nil {
 		t.Errorf("New rejected good input: %v", err)
+	}
+}
+
+func TestWithHeader(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Cookie") != "CF_Authorization=tok" || r.Header.Get("X-Extra") != "1" {
+			t.Errorf("extra headers missing: %v", r.Header)
+		}
+		if !verify(r, body) { // a WithHeader("X-SIGNATURE", ...) must not win
+			t.Error("signature header was replaced")
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}, WithHeader("Cookie", "CF_Authorization=tok"), WithHeader("X-Extra", "1"), WithHeader("X-SIGNATURE", "bad"))
+	if err := c.do(context.Background(), http.MethodGet, "/account/balances", nil, nil, true, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHTMLReplyError(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<!DOCTYPE html><html>Sign in</html>"))
+	})
+	_, err := c.ServerTime(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "got an HTML page") {
+		t.Errorf("err = %v", err)
 	}
 }

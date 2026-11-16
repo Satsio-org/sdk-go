@@ -115,7 +115,8 @@ func (c *Client) Markets(ctx context.Context) ([]Market, error) {
 	return out, c.do(ctx, http.MethodGet, "/markets", nil, nil, false, &out)
 }
 
-// Market returns one trading pair.
+// Market returns one trading pair. Unlike Markets, the server leaves its
+// price and volume fields empty; use Ticker for those.
 func (c *Client) Market(ctx context.Context, symbol string) (Market, error) {
 	var out Market
 	if symbol == "" {

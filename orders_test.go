@@ -102,15 +102,14 @@ func TestOrderCalls(t *testing.T) {
 		return `{"data":[` + items + `],"pagination":{"total_count":41,"page":` + strconv.Itoa(page) + `,"limit":20,"total_pages":3}}`
 	}
 	c := newTestClient(t, signedRoute(t, map[string]string{
-		"DELETE " + p + "/orders/9?symbol=BTC_USDT":    `{"order_id":9,"status":"PENDING_CANCEL","symbol":"BTC_USDT","side":"BUY","amount":"1","filled_amount":"0","price":"1","total":"1"}`,
-		"DELETE " + p + "/orders/open?symbol=BTC_USDT": `{"orders_cancelled":3}`,
-		"DELETE " + p + "/orders/all":                  `{"orders_cancelled":5}`,
-		"GET " + p + "/orders/9?symbol=BTC_USDT":       order,
-		// Open orders count pages from 1, history and trades from 0.
+		"DELETE " + p + "/orders/9?symbol=BTC_USDT":                                                   `{"order_id":9,"status":"PENDING_CANCEL","symbol":"BTC_USDT","side":"BUY","amount":"1","filled_amount":"0","price":"1","total":"1"}`,
+		"DELETE " + p + "/orders/open?symbol=BTC_USDT":                                                `{"orders_cancelled":3}`,
+		"DELETE " + p + "/orders/all":                                                                 `{"orders_cancelled":5}`,
+		"GET " + p + "/orders/9?symbol=BTC_USDT":                                                      order,
 		"GET " + p + "/orders/open?limit=20&page=2&side=BUY&symbol=BTC_USDT":                          page(order, 2),
-		"GET " + p + "/orders/history?from=1793750400&page=1&status=FILLED&to=1793836800&type=MARKET": page(order, 2),
-		"GET " + p + "/orders/history":                                            page("", 1),
-		"GET " + p + "/trades/my?from=2026-11-16T00%3A00%3A00Z&order_id=9&page=2": page(`{"trade_id":1,"order_id":9,"symbol":"BTC_USDT","side":"BUY","price":"100","filled_amount":"1","total":"100","fee":"0.1","total_after_fee":"100.1","created_at":"2026-11-16T10:00:00Z"}`, 3),
+		"GET " + p + "/orders/history?from=1793750400&page=2&status=FILLED&to=1793836800&type=MARKET": page(order, 2),
+		"GET " + p + "/orders/history":                                                                page("", 1),
+		"GET " + p + "/trades/my?from=2026-11-16T00%3A00%3A00Z&order_id=9&page=3":                     page(`{"trade_id":1,"order_id":9,"symbol":"BTC_USDT","side":"BUY","price":"100","filled_amount":"1","total":"100","fee":"0.1","total_after_fee":"100.1","created_at":"2026-11-16T10:00:00Z"}`, 3),
 	}, nil))
 	ctx := context.Background()
 
