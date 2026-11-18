@@ -29,6 +29,7 @@ such as a website login, are never sent.
 | [`orders`](orders/main.go) | Place, read and cancel an order; page through order history and fills; retry when rate limited | read, trade | only with `-yes` |
 | [`wallet`](wallet/main.go) | Deposit address and history, withdrawal history, fee estimate, a safe withdrawal with retries | read, withdraw | only with `-send` |
 | [`streams`](streams/main.go) | Live order and balance updates that reconnect and catch up after a gap | read | no |
+| [`orderbook`](orderbook/main.go) | A live order book from the depth stream: best prices, spread, every level with `-book` | none | no |
 | [`bot`](bot/main.go) | All of the above together in one small bot | read, trade | only with `-trade` |
 
 Without their flag, `orders`, `wallet` and `bot` only read. With the flag,

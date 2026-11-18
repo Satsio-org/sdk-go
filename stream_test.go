@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,5 +103,70 @@ func TestStreamOpenErrors(t *testing.T) {
 	}
 	if _, err := c.StreamOrders(context.Background(), ""); !errors.Is(err, errNoSymbol) {
 		t.Errorf("empty symbol err = %v", err)
+	}
+}
+
+// Messages copy backend delivery/sse/routes.go: the snapshot on connect, then
+// whole books (limited and sorted) as the engine publishes them.
+func TestStreamDepth(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI != "/api/v1/sse/depth?limit=5&symbol=BTC_USDT" {
+			t.Errorf("request %s", r.RequestURI)
+		}
+		if r.Header.Get("X-SIGNATURE") != "" {
+			t.Error("public stream was signed")
+		}
+		_, _ = io.WriteString(w, ": connected\n\n"+
+			`data: {"symbol":"BTC_USDT","asks":[{"price":"101","amount":"1"}],"bids":[{"price":"99","amount":"2"}]}`+"\n\n"+
+			": keepalive\n\n"+
+			`data: {"symbol":"BTC_USDT","asks":[],"bids":[{"price":"99.5","amount":"0.5"},{"price":"99","amount":"2"}]}`+"\n\n")
+	})
+	s, err := c.StreamDepth(context.Background(), "BTC_USDT", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var books []OrderBook
+	for s.Next() {
+		books = append(books, s.Event())
+	}
+	if err := s.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(books) != 2 || books[0].Symbol != "BTC_USDT" || !books[0].Asks[0].Price.Equal(dec("101")) ||
+		len(books[1].Asks) != 0 || !books[1].Bids[0].Price.Equal(dec("99.5")) {
+		t.Errorf("books = %+v", books)
+	}
+}
+
+func TestStreamDepthNeedsNoKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `data: {"symbol":"X_Y","asks":[],"bids":[]}`+"\n\n")
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL + "/api/v1") // no WithAPIKey
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.StreamDepth(context.Background(), "X_Y", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !s.Next() || s.Event().Symbol != "X_Y" {
+		t.Errorf("event %+v, err %v", s.Event(), s.Err())
+	}
+	if _, err := c.StreamDepth(context.Background(), "", 0); !errors.Is(err, errNoSymbol) {
+		t.Errorf("empty symbol err = %v", err)
+	}
+}
+
+func TestStreamHTMLReply(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html>Sign in</html>")
+	})
+	if _, err := c.StreamDepth(context.Background(), "BTC_USDT", 0); err == nil || !strings.Contains(err.Error(), "got an HTML page") {
+		t.Errorf("err = %v", err)
 	}
 }

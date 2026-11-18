@@ -135,6 +135,19 @@ func TestStagePublic(t *testing.T) {
 		t.Logf("%d recent trades, latest %+v at %s", len(trades), trades[0], trades[0].Time().UTC())
 	}
 
+	// The depth stream sends the book as its first event on connect.
+	ds, err := c.StreamDepth(ctx, symbol, 5)
+	ok(t, "StreamDepth", err)
+	if !ds.Next() {
+		t.Fatalf("StreamDepth: no first event: %v", ds.Err())
+	}
+	first := ds.Event()
+	ds.Close()
+	t.Logf("depth stream %s: asks=%d bids=%d", first.Symbol, len(first.Asks), len(first.Bids))
+	if first.Symbol != symbol || len(first.Asks) > 5 || len(first.Bids) > 5 {
+		t.Errorf("StreamDepth first event = %+v", first)
+	}
+
 	kl, err := c.Klines(ctx, KlinesParams{Symbol: symbol, Resolution: "60", From: time.Now().Add(-24 * time.Hour), To: time.Now()})
 	ok(t, "Klines", err)
 	t.Logf("%d hourly candles", len(kl))

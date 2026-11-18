@@ -110,11 +110,11 @@ func (c *Client) SyncTime(ctx context.Context) error {
 	return nil
 }
 
-// do sends one request to basePath+path and decodes a 2xx JSON body into out
+// do sends one request to the external API (basePath+path) and decodes a 2xx JSON body into out
 // (if out is not nil). body, if not nil, is sent as JSON. signed adds the
 // API-key headers.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, signed bool, out any) error {
-	resp, err := c.send(ctx, method, path, query, body, signed)
+	resp, err := c.send(ctx, method, basePath+path, query, body, signed)
 	if err != nil {
 		return err
 	}
@@ -131,22 +131,28 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		if bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")) {
-			// A login or block page from a proxy, e.g. Cloudflare Access after a redirect.
-			return fmt.Errorf("satsio: %s %s: got an HTML page, not JSON (HTTP %d from %s); a proxy such as Cloudflare Access may need credentials, see WithHeader",
-				method, path, resp.StatusCode, resp.Request.URL.Host)
+			return htmlError(method, path, resp)
 		}
 		return fmt.Errorf("satsio: decode %s %s: %w", method, path, err)
 	}
 	return nil
 }
 
-// send builds, signs and sends a request and returns the raw response, which
-// the caller must close. Streams use it directly.
+// htmlError reports a login or block page from a proxy in front of the API,
+// e.g. Cloudflare Access after a redirect.
+func htmlError(method, path string, resp *http.Response) error {
+	return fmt.Errorf("satsio: %s %s: got an HTML page, not JSON (HTTP %d from %s); a proxy such as Cloudflare Access may need credentials, see WithHeader",
+		method, path, resp.StatusCode, resp.Request.URL.Host)
+}
+
+// send builds, signs and sends a request to path under the API root (e.g.
+// "/ext/time" or "/sse/depth") and returns the raw response, which the
+// caller must close. Streams use it directly.
 func (c *Client) send(ctx context.Context, method, path string, query url.Values, body any, signed bool) (*http.Response, error) {
 	if signed && c.key == "" {
 		return nil, ErrNoAPIKey
 	}
-	target := c.baseURL + basePath + path
+	target := c.baseURL + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}

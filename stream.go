@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -34,7 +35,7 @@ type BalanceUpdate struct {
 type Stream[T any] struct {
 	body   io.ReadCloser
 	lines  *bufio.Scanner
-	key    string // the event's payload field, e.g. "order"
+	key    string // the event's payload field, e.g. "order"; "" if the whole message is the event
 	ev     T
 	err    error
 	closed atomic.Bool
@@ -47,16 +48,35 @@ func (c *Client) StreamOrders(ctx context.Context, symbol string) (*Stream[Order
 	if symbol == "" {
 		return nil, errNoSymbol
 	}
-	return openStream[Order](ctx, c, "/stream/orders", url.Values{"symbol": {symbol}}, "order")
+	return openStream[Order](ctx, c, basePath+"/stream/orders", url.Values{"symbol": {symbol}}, "order", true)
 }
 
 // StreamBalances streams changes to the caller's spot balances.
 func (c *Client) StreamBalances(ctx context.Context) (*Stream[BalanceUpdate], error) {
-	return openStream[BalanceUpdate](ctx, c, "/stream/balances", nil, "balance")
+	return openStream[BalanceUpdate](ctx, c, basePath+"/stream/balances", nil, "balance", true)
 }
 
-func openStream[T any](ctx context.Context, c *Client, path string, q url.Values, key string) (*Stream[T], error) {
-	resp, err := c.send(ctx, http.MethodGet, path, q, nil, true)
+// StreamDepth streams a market's order book. It needs no API key. Every
+// event is the whole top of the book, not a change: replace your copy with
+// it. The first event is the book as it is when the stream opens; after
+// that, at most one comes about every 100 ms while the book changes.
+// Asks are lowest first, bids highest first; Sequence is not set.
+//
+// limit is the levels per side: 5, 10, 20, 50, 100 or 500. 0 means 50.
+func (c *Client) StreamDepth(ctx context.Context, symbol string, limit int) (*Stream[OrderBook], error) {
+	if symbol == "" {
+		return nil, errNoSymbol
+	}
+	q := url.Values{"symbol": {symbol}}
+	if limit != 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	// Public market streams are outside the external API, at /sse.
+	return openStream[OrderBook](ctx, c, "/sse/depth", q, "", false)
+}
+
+func openStream[T any](ctx context.Context, c *Client, path string, q url.Values, key string, signed bool) (*Stream[T], error) {
+	resp, err := c.send(ctx, http.MethodGet, path, q, nil, signed)
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +84,10 @@ func openStream[T any](ctx context.Context, c *Client, path string, q url.Values
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, newAPIError(resp, body)
+	}
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
+		resp.Body.Close()
+		return nil, htmlError(http.MethodGet, path, resp)
 	}
 	lines := bufio.NewScanner(resp.Body)
 	lines.Buffer(make([]byte, 0, 64<<10), 1<<20)
@@ -78,14 +102,16 @@ func (s *Stream[T]) Next() bool {
 		if !ok {
 			continue // blank line between events, or a comment
 		}
-		var env map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(data), &env); err != nil {
-			s.err = fmt.Errorf("satsio: bad stream event: %w", err)
-			return false
-		}
-		raw, ok := env[s.key]
-		if !ok {
-			continue
+		raw := json.RawMessage(data)
+		if s.key != "" {
+			var env map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &env); err != nil {
+				s.err = fmt.Errorf("satsio: bad stream event: %w", err)
+				return false
+			}
+			if raw, ok = env[s.key]; !ok {
+				continue
+			}
 		}
 		var ev T
 		if err := json.Unmarshal(raw, &ev); err != nil {

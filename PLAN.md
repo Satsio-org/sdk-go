@@ -168,7 +168,9 @@ if err := s.Err(); err != nil { ... }
   A helper with backoff can come later if bot authors ask.
 
 Public market SSE (`/api/v1/sse/depth|trades|ticker|candles`) is outside
-`/ext`. Leave it out of v1.
+`/ext`, at `<API root>/sse`. Done: `StreamDepth` (`/sse/depth`, unsigned;
+each event is a whole limited book, the first one the current book). Not
+done: trades, ticker, candles.
 
 ## 7. Testing
 

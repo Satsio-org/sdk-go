@@ -66,7 +66,7 @@ Market data (`Markets`, `Ticker`, `Depth`, `RecentTrades`, `Klines`,
 | Account | `Balances`, `Balance`, `Fees`, `RateLimits` |
 | Orders | `PlaceOrder`, `CancelOrder`, `CancelOpenOrders`, `CancelAllOrders`, `Order`, `OpenOrders`, `OrderHistory`, `MyTrades` |
 | Wallet | `DepositAddress`, `DepositHistory`, `EstimateWithdraw`, `Withdraw`, `WithdrawHistory` |
-| Streams | `StreamOrders`, `StreamBalances` |
+| Streams | `StreamOrders`, `StreamBalances`, `StreamDepth` (order book, no key needed) |
 
 Every method takes a `context.Context` first. Use it for timeouts.
 
@@ -166,6 +166,28 @@ if err := s.Err(); err != nil { return err }
 The server ends a stream within 30 s of its key being changed or deleted, and
 when it restarts. The SDK does not reconnect for you. After you reconnect,
 read the REST API for anything you missed.
+
+### Order book
+
+`StreamDepth` streams a market's order book and needs no key. Each event is
+the whole top of the book, up to `limit` levels per side (5, 10, 20, 50, 100
+or 500). So replace your copy with each event; there is nothing to merge.
+The first event is the current book, so a reconnect needs no extra resync.
+
+```go
+s, err := c.StreamDepth(ctx, "BTC_USDT", 20)
+if err != nil { return err }
+defer s.Close()
+for s.Next() {
+    book := s.Event() // asks lowest first, bids highest first
+    if len(book.Bids) > 0 && len(book.Asks) > 0 {
+        log.Printf("bid %s ask %s", book.Bids[0].Price, book.Asks[0].Price)
+    }
+}
+```
+
+Updates come at most about every 100 ms. Unlike `Depth`, the stream's
+`OrderBook` has no `Sequence`.
 
 ## Values that may be missing
 
