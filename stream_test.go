@@ -110,7 +110,7 @@ func TestStreamOpenErrors(t *testing.T) {
 // whole books (limited and sorted) as the engine publishes them.
 func TestStreamDepth(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.RequestURI != "/api/v1/sse/depth?limit=5&symbol=BTC_USDT" {
+		if r.RequestURI != "/api/v1/ext/stream/depth?limit=5&symbol=BTC_USDT" {
 			t.Errorf("request %s", r.RequestURI)
 		}
 		if r.Header.Get("X-SIGNATURE") != "" {

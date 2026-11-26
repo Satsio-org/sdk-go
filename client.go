@@ -146,7 +146,7 @@ func htmlError(method, path string, resp *http.Response) error {
 }
 
 // send builds, signs and sends a request to path under the API root (e.g.
-// "/ext/time" or "/sse/depth") and returns the raw response, which the
+// "/ext/time" or "/ext/stream/depth") and returns the raw response, which the
 // caller must close. Streams use it directly.
 func (c *Client) send(ctx context.Context, method, path string, query url.Values, body any, signed bool) (*http.Response, error) {
 	if signed && c.key == "" {

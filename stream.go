@@ -71,8 +71,7 @@ func (c *Client) StreamDepth(ctx context.Context, symbol string, limit int) (*St
 	if limit != 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	// Public market streams are outside the external API, at /sse.
-	return openStream[OrderBook](ctx, c, "/sse/depth", q, "", false)
+	return openStream[OrderBook](ctx, c, basePath+"/stream/depth", q, "", false)
 }
 
 func openStream[T any](ctx context.Context, c *Client, path string, q url.Values, key string, signed bool) (*Stream[T], error) {
