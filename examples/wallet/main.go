@@ -25,9 +25,9 @@ import (
 
 func main() {
 	asset := flag.String("asset", "USDT", "asset ticker")
-	network := flag.String("network", "TRON", "network to deposit or withdraw on")
+	network := flag.String("network", "ETH", "network to deposit or withdraw on")
 	to := flag.String("to", "", "address to withdraw to")
-	amount := flag.String("amount", "", "amount to withdraw")
+	amount := flag.String("amount", "3", "amount to withdraw")
 	memo := flag.String("memo", "", "memo, for networks that need one")
 	send := flag.Bool("send", false, "really withdraw")
 	flag.Parse()
