@@ -70,6 +70,10 @@ Market data (`Markets`, `Ticker`, `Depth`, `RecentTrades`, `Klines`,
 
 Every method takes a `context.Context` first. Use it for timeouts.
 
+`Order` finds an open order by its ID. A filled or cancelled order may give a
+404, so look those up with `OrderHistory`. `Balance` gives an `*APIError` for
+an asset the account does not hold; `Balances` lists every asset it holds.
+
 ## Signing
 
 The SDK signs every private request for you. The server rejects a request
@@ -80,21 +84,6 @@ whose timestamp is more than 5 s old or more than 1 s in the future.
 - On a slow network, allow more time with `WithRecvWindow` (at most 60 s).
 
 To sign requests yourself, `satsio.Sign` builds the `X-SIGNATURE` value.
-
-## Behind a proxy
-
-`WithHeader` adds a header to every request. Use it for a proxy that needs
-credentials, such as Cloudflare Access on a test server:
-
-```go
-c, err := satsio.New(url,
-    satsio.WithAPIKey(key, secret),
-    satsio.WithHeader("CF-Access-Client-Id", cfID),
-    satsio.WithHeader("CF-Access-Client-Secret", cfSecret))
-```
-
-If such a proxy answers with its login page, calls fail with "got an HTML
-page, not JSON".
 
 ## Errors
 
@@ -163,6 +152,14 @@ if err := s.Err(); err != nil { return err }
 // Err is nil: the server ended the stream. Reconnect.
 ```
 
+`StreamBalances` sends an event when a trade, deposit or withdrawal changes a
+balance. Placing or cancelling an order sends none, though it moves funds
+between `Available` and `Frozen`: read `Balances` for that.
+
+In `StreamOrders` events, `Total` is the quote amount filled so far. In REST
+replies it is the order's value: price × amount, or for a market order what
+it has spent.
+
 The server ends a stream within 30 s of its key being changed or deleted, and
 when it restarts. The SDK does not reconnect for you. After you reconnect,
 read the REST API for anything you missed.
@@ -201,19 +198,14 @@ example, a market's `LastPrice` is missing until the market has traded. Check
 go test -race ./...
 ```
 
-To run read-only checks against a real server (stage is behind Cloudflare
-Access, so also pass its `CF_Authorization` cookie, or a service token in
-`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`):
+To run read-only checks against the live API:
 
 ```bash
-SATSIO_URL=https://api.abtas.store/api/v1 SATSIO_CF_AUTH=... \
-SATSIO_KEY=... SATSIO_SECRET=... go test -tags=stage -run Stage -v .
+SATSIO_KEY=... SATSIO_SECRET=... go test -tags=live -run Live -v .
 ```
 
 They never place orders or move funds. Without `SATSIO_KEY`, only the public
-checks run. [`stage_test.go`](stage_test.go) also shows how to add headers to
-every request through `WithHTTPClient`.
+checks run. `SATSIO_URL` sets another API root.
 
-The unit tests run against fake servers that check signatures the same way the
-backend does (`backend/internal/delivery/http/middleware/apikey.go`). Their
-reply bodies are copied from the backend's handlers.
+The unit tests run against local fake servers that check signatures the way
+the API does.

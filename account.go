@@ -50,8 +50,8 @@ func (c *Client) Balances(ctx context.Context) ([]Balance, error) {
 	return out.Data, err
 }
 
-// Balance returns one asset's balance, e.g. "BTC". An asset the account has
-// never held gives a 404 APIError.
+// Balance returns one asset's balance, e.g. "BTC". An asset the account does
+// not hold gives an APIError; Balances lists every asset it holds.
 func (c *Client) Balance(ctx context.Context, asset string) (Balance, error) {
 	var out struct {
 		Data Balance `json:"data"`

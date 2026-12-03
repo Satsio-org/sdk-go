@@ -28,10 +28,11 @@ var ErrNoAPIKey = errors.New("satsio: this call needs an API key; use WithAPIKey
 
 // Client calls the external API. It is safe for concurrent use.
 type Client struct {
-	baseURL    string // scheme and host, plus any proxy prefix; no trailing slash
+	baseURL    string // scheme and host, plus any path prefix; no trailing slash
 	key        string
 	secret     string
 	http       *http.Client
+	signedHTTP *http.Client  // http, but refusing redirects: for signed requests
 	recvWindow time.Duration // 0 means the server default (5 s)
 	header     http.Header   // extra headers for every request, from WithHeader
 	offsetMs   atomic.Int64  // server clock minus local clock, set by SyncTime
@@ -52,9 +53,7 @@ func WithHTTPClient(h *http.Client) Option {
 	return func(c *Client) { c.http = h }
 }
 
-// WithHeader adds a header to every request, e.g. credentials for a proxy in
-// front of the API such as Cloudflare Access ("CF-Access-Client-Id", or
-// "Cookie" with "CF_Authorization=..."). It cannot replace the signing
+// WithHeader adds a header to every request. It cannot replace the signing
 // headers.
 func WithHeader(name, value string) Option {
 	return func(c *Client) {
@@ -91,7 +90,28 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	if (c.key == "") != (c.secret == "") {
 		return nil, errors.New("satsio: API key and secret must both be set")
 	}
+	if c.http == nil {
+		c.http = http.DefaultClient
+	}
+	// A signed request is not followed to another URL: its signing headers
+	// would go along, and its signature only fits the URL it was made for.
+	// A copy shares the original's transport and its connections.
+	signed := *c.http
+	signed.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		return &redirectError{status: req.Response.StatusCode, host: req.URL.Host}
+	}
+	c.signedHTTP = &signed
 	return c, nil
+}
+
+// redirectError stops a signed request at a redirect.
+type redirectError struct {
+	status int
+	host   string
+}
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("unexpected redirect (HTTP %d) to %s", e.status, e.host)
 }
 
 // SyncTime reads the server clock (GET /time) and corrects the timestamps of
@@ -114,7 +134,8 @@ func (c *Client) SyncTime(ctx context.Context) error {
 // (if out is not nil). body, if not nil, is sent as JSON. signed adds the
 // API-key headers.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, signed bool, out any) error {
-	resp, err := c.send(ctx, method, basePath+path, query, body, signed)
+	path = basePath + path
+	resp, err := c.send(ctx, method, path, query, body, signed)
 	if err != nil {
 		return err
 	}
@@ -138,10 +159,10 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	return nil
 }
 
-// htmlError reports a login or block page from a proxy in front of the API,
-// e.g. Cloudflare Access after a redirect.
+// htmlError reports an HTML page where JSON was expected, e.g. from a wrong
+// base URL.
 func htmlError(method, path string, resp *http.Response) error {
-	return fmt.Errorf("satsio: %s %s: got an HTML page, not JSON (HTTP %d from %s); a proxy such as Cloudflare Access may need credentials, see WithHeader",
+	return fmt.Errorf("satsio: %s %s: got an HTML page, not JSON (HTTP %d from %s); check the base URL",
 		method, path, resp.StatusCode, resp.Request.URL.Host)
 }
 
@@ -185,8 +206,16 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 			req.Header.Set("X-RECV-WINDOW", strconv.FormatInt(c.recvWindow.Milliseconds(), 10))
 		}
 	}
-	resp, err := c.http.Do(req)
+	hc := c.http
+	if signed {
+		hc = c.signedHTTP
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
+		var re *redirectError
+		if errors.As(err, &re) {
+			return nil, fmt.Errorf("satsio: %s %s: %w", method, path, re)
+		}
 		return nil, fmt.Errorf("satsio: %s %s: %w", method, path, err)
 	}
 	return resp, nil

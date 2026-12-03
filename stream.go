@@ -43,7 +43,9 @@ type Stream[T any] struct {
 
 // StreamOrders streams updates to the caller's orders in one market: new,
 // filled, partly filled and cancelled. Each event is an Order with
-// CreatedAt and PostOnly unset; Type is unset if the engine did not send it.
+// CreatedAt and PostOnly unset; Type is unset if the server did not send it.
+// In events, Total is the quote amount filled so far, not the order's value
+// as in REST replies.
 func (c *Client) StreamOrders(ctx context.Context, symbol string) (*Stream[Order], error) {
 	if symbol == "" {
 		return nil, errNoSymbol
@@ -51,7 +53,9 @@ func (c *Client) StreamOrders(ctx context.Context, symbol string) (*Stream[Order
 	return openStream[Order](ctx, c, basePath+"/stream/orders", url.Values{"symbol": {symbol}}, "order", true)
 }
 
-// StreamBalances streams changes to the caller's spot balances.
+// StreamBalances streams changes to the caller's spot balances from trades,
+// deposits and withdrawals. Placing or cancelling an order sends no event,
+// though it moves funds between available and frozen: read Balances for that.
 func (c *Client) StreamBalances(ctx context.Context) (*Stream[BalanceUpdate], error) {
 	return openStream[BalanceUpdate](ctx, c, basePath+"/stream/balances", nil, "balance", true)
 }

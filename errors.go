@@ -77,7 +77,7 @@ func newAPIError(resp *http.Response, body []byte) *APIError {
 		}
 	}
 	if e.Message == "" && e.Code == 0 {
-		e.Message = strings.TrimSpace(string(body)) // not our JSON, e.g. from a proxy
+		e.Message = strings.TrimSpace(string(body)) // not our JSON, e.g. a gateway error page
 	}
 	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s >= 0 {
 		e.RetryAfter = time.Duration(s) * time.Second

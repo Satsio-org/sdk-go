@@ -124,7 +124,7 @@ func TestAPIErrors(t *testing.T) {
 			APIError{StatusCode: 409, Code: 5006, Message: "dup"}, false, true},
 		{"rate limited", 429, "7", `{"error_code":1001,"message":"slow down"}`,
 			APIError{StatusCode: 429, Code: 1001, Message: "slow down", RetryAfter: 7 * time.Second}, true, false},
-		{"non-json from proxy", 502, "", "Bad Gateway\n",
+		{"non-json body", 502, "", "Bad Gateway\n",
 			APIError{StatusCode: 502, Message: "Bad Gateway"}, false, false},
 	}
 	for _, tt := range tests {
@@ -194,16 +194,43 @@ func TestNewValidates(t *testing.T) {
 func TestWithHeader(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if r.Header.Get("Cookie") != "CF_Authorization=tok" || r.Header.Get("X-Extra") != "1" {
+		if r.Header.Get("Cookie") != "session=tok" || r.Header.Get("X-Extra") != "1" {
 			t.Errorf("extra headers missing: %v", r.Header)
 		}
 		if !verify(r, body) { // a WithHeader("X-SIGNATURE", ...) must not win
 			t.Error("signature header was replaced")
 		}
 		_, _ = w.Write([]byte(`{}`))
-	}, WithHeader("Cookie", "CF_Authorization=tok"), WithHeader("X-Extra", "1"), WithHeader("X-SIGNATURE", "bad"))
+	}, WithHeader("Cookie", "session=tok"), WithHeader("X-Extra", "1"), WithHeader("X-SIGNATURE", "bad"))
 	if err := c.do(context.Background(), http.MethodGet, "/account/balances", nil, nil, true, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSignedRequestIsNotRedirected(t *testing.T) {
+	var hits []string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		if r.URL.Path == "/api/v1/ext/time" {
+			http.Redirect(w, r, "/api/v1/ext/time2", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/api/v1/ext/time2" {
+			_, _ = w.Write([]byte(`{"server_time":1}`))
+			return
+		}
+		http.Redirect(w, r, "http://127.0.0.1:1/elsewhere", http.StatusFound)
+	})
+	_, err := c.Balances(context.Background())
+	if err == nil || err.Error() != "satsio: GET /ext/account/balances: unexpected redirect (HTTP 302) to 127.0.0.1:1" {
+		t.Errorf("signed call: err = %v", err)
+	}
+	// A public call still follows redirects.
+	if _, err := c.ServerTime(context.Background()); err != nil {
+		t.Errorf("public call: %v", err)
+	}
+	if want := []string{"/api/v1/ext/account/balances", "/api/v1/ext/time", "/api/v1/ext/time2"}; !reflect.DeepEqual(hits, want) {
+		t.Errorf("requests = %v, want %v", hits, want)
 	}
 }
 

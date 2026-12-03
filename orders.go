@@ -61,9 +61,11 @@ type Order struct {
 	Amount       NullDecimal     `json:"amount"`
 	FilledAmount decimal.Decimal `json:"filled_amount"`
 	Price        NullDecimal     `json:"price"`
-	Total        NullDecimal     `json:"total"` // in the quote asset
-	PostOnly     bool            `json:"post_only"`
-	CreatedAt    time.Time       `json:"created_at"`
+	// In the quote asset: price × amount, or for a market order what it has
+	// spent. In StreamOrders events, the quote amount filled so far.
+	Total     NullDecimal `json:"total"`
+	PostOnly  bool        `json:"post_only"`
+	CreatedAt time.Time   `json:"created_at"`
 }
 
 // Trade is one of the caller's fills.
@@ -169,7 +171,9 @@ func (c *Client) cancelMany(ctx context.Context, path string, q url.Values) (int
 	return out.OrdersCancelled, err
 }
 
-// Order returns one order, open or closed.
+// Order returns one order by ID. An open order is always found. A closed one
+// may give a 404 APIError: to look up filled and cancelled orders, use
+// OrderHistory.
 func (c *Client) Order(ctx context.Context, symbol string, orderID uint64) (Order, error) {
 	var out Order
 	if symbol == "" {

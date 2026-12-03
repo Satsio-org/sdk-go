@@ -1,47 +1,29 @@
-//go:build stage
+//go:build live
 
-// Read-only checks against a real server. They never place orders or move
+// Read-only checks against the live API. They never place orders or move
 // funds. Run:
 //
-//	SATSIO_URL=https://api.abtas.store/api/v1 \
-//	SATSIO_KEY=... SATSIO_SECRET=... \
-//	SATSIO_CF_AUTH='<CF_Authorization token, or the whole Cookie header, quoted>' \
-//	  go test -tags=stage -run Stage -v ./...
+//	SATSIO_KEY=... SATSIO_SECRET=... go test -tags=live -run Live -v .
 //
-// Without SATSIO_KEY only the public checks run. Behind Cloudflare Access, set
-// either SATSIO_CF_AUTH (the browser cookie, valid for hours) or
-// CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (a service token).
+// Without SATSIO_KEY only the public checks run. SATSIO_URL sets another API
+// root; the default is DefaultURL.
 package satsio
 
 import (
 	"context"
 	"errors"
-	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 )
 
-func stageClient(t *testing.T, key, secret string) *Client {
+func liveClient(t *testing.T, key, secret string) *Client {
 	t.Helper()
 	base := os.Getenv("SATSIO_URL")
 	if base == "" {
-		t.Skip("SATSIO_URL not set")
+		base = DefaultURL
 	}
-	hc := &http.Client{
-		// Access answers a missing or expired token with a redirect to its
-		// login page; stop there so the test says so instead of failing to
-		// decode HTML.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	opts := []Option{WithHTTPClient(hc)}
-	if tok := cfCookie(t); tok != "" {
-		opts = append(opts, WithHeader("Cookie", "CF_Authorization="+tok))
-	}
-	if id := os.Getenv("CF_ACCESS_CLIENT_ID"); id != "" {
-		opts = append(opts, WithHeader("CF-Access-Client-Id", id), WithHeader("CF-Access-Client-Secret", os.Getenv("CF_ACCESS_CLIENT_SECRET")))
-	}
+	var opts []Option
 	if key != "" {
 		opts = append(opts, WithAPIKey(key, secret))
 	}
@@ -52,43 +34,15 @@ func stageClient(t *testing.T, key, secret string) *Client {
 	return c
 }
 
-// cfCookie reads SATSIO_CF_AUTH: either the CF_Authorization token alone, or
-// a whole Cookie header copied from the browser ("a=1; CF_Authorization=...;
-// b=2"), from which only CF_Authorization is used.
-func cfCookie(t *testing.T) string {
-	v := strings.TrimSpace(os.Getenv("SATSIO_CF_AUTH"))
-	if !strings.Contains(v, "=") {
-		return v // the token alone (a JWT has no '=')
-	}
-	cookies, err := http.ParseCookie(v)
-	if err == nil {
-		for _, c := range cookies {
-			if c.Name == "CF_Authorization" {
-				return c.Value
-			}
-		}
-	}
-	t.Fatal("SATSIO_CF_AUTH has no CF_Authorization cookie; quote the value, since a shell stops at ';'")
-	return ""
-}
-
 func ok(t *testing.T, what string, err error) {
 	t.Helper()
-	var apiErr *APIError
-	if errors.As(err, &apiErr) && apiErr.StatusCode/100 == 3 {
-		t.Fatalf("%s: redirected (HTTP %d): the Cloudflare Access token is missing or expired", what, apiErr.StatusCode)
-	}
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden && apiErr.Code == 0 {
-		// The API's own 403s carry an error_code; Cloudflare's do not.
-		t.Fatalf("%s: Cloudflare Access refused the request (HTTP 403): SATSIO_CF_AUTH is wrong or expired: %v", what, err)
-	}
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 }
 
-func TestStagePublic(t *testing.T) {
-	c := stageClient(t, "", "")
+func TestLivePublic(t *testing.T) {
+	c := liveClient(t, "", "")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
@@ -158,19 +112,19 @@ func TestStagePublic(t *testing.T) {
 	}
 }
 
-func TestStagePrivate(t *testing.T) {
+func TestLivePrivate(t *testing.T) {
 	key, secret := os.Getenv("SATSIO_KEY"), os.Getenv("SATSIO_SECRET")
 	if key == "" {
 		t.Skip("SATSIO_KEY not set")
 	}
-	c := stageClient(t, key, secret)
+	c := liveClient(t, key, secret)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	ok(t, "SyncTime", c.SyncTime(ctx))
 
 	// A wrong secret must be refused with a signature error, proving the
 	// server checks what the SDK signs.
-	_, err := stageClient(t, key, secret+"x").Balances(ctx)
+	_, err := liveClient(t, key, secret+"x").Balances(ctx)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != CodeSignatureInvalid {
 		t.Errorf("wrong secret: err = %v, want code %d", err, CodeSignatureInvalid)
