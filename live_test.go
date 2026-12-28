@@ -97,8 +97,8 @@ func TestLivePublic(t *testing.T) {
 	}
 	first := ds.Event()
 	ds.Close()
-	t.Logf("depth stream %s: asks=%d bids=%d", first.Symbol, len(first.Asks), len(first.Bids))
-	if first.Symbol != symbol || len(first.Asks) > 5 || len(first.Bids) > 5 {
+	t.Logf("depth stream %s: seq=%d asks=%d bids=%d", first.Symbol, first.Sequence, len(first.Asks), len(first.Bids))
+	if first.Symbol != symbol || first.Sequence == 0 || len(first.Asks) > 5 || len(first.Bids) > 5 {
 		t.Errorf("StreamDepth first event = %+v", first)
 	}
 
@@ -179,23 +179,27 @@ func TestLivePrivate(t *testing.T) {
 	ok(t, "WithdrawHistory", err)
 	t.Logf("withdrawals: %d total", wds.TotalCount)
 
-	// Streams: opening proves auth and framing; read for a few seconds.
-	markets, err := c.Markets(ctx)
-	ok(t, "Markets", err)
-	if len(markets) > 0 {
-		sctx, scancel := context.WithTimeout(ctx, 5*time.Second)
-		s, err := c.StreamOrders(sctx, markets[0].Symbol)
-		ok(t, "StreamOrders", err)
-		for s.Next() {
-			t.Logf("order event %+v", s.Event())
-		}
-		if err := s.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("StreamOrders: %v", err)
-		}
-		s.Close()
-		scancel()
+	// Both streams send a snapshot on connect. Then read orders for a few seconds.
+	sctx, scancel := context.WithTimeout(ctx, 5*time.Second)
+	defer scancel()
+	s, err := c.StreamOrders(sctx, "")
+	ok(t, "StreamOrders", err)
+	defer s.Close()
+	if !s.Next() || !s.Event().Snapshot {
+		t.Fatalf("StreamOrders: no snapshot first: %+v, %v", s.Event(), s.Err())
+	}
+	t.Logf("order stream: %d open", len(s.Event().Items))
+	for s.Next() {
+		t.Logf("order event %+v", s.Event())
+	}
+	if err := s.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("StreamOrders: %v", err)
 	}
 	bs, err := c.StreamBalances(ctx)
 	ok(t, "StreamBalances", err)
-	bs.Close()
+	defer bs.Close()
+	if !bs.Next() || !bs.Event().Snapshot {
+		t.Fatalf("StreamBalances: no snapshot first: %+v, %v", bs.Event(), bs.Err())
+	}
+	t.Logf("balance stream: %d assets", len(bs.Event().Items))
 }

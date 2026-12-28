@@ -70,9 +70,9 @@ Market data (`Markets`, `Ticker`, `Depth`, `RecentTrades`, `Klines`,
 
 Every method takes a `context.Context` first. Use it for timeouts.
 
-`Order` finds an open order by its ID. A filled or cancelled order may give a
-404, so look those up with `OrderHistory`. `Balance` gives an `*APIError` for
-an asset the account does not hold; `Balances` lists every asset it holds.
+`Order` finds an order by its ID, open or closed. `Balance` gives a 404
+`*APIError` for an unknown asset; `Balances` lists every asset the account
+holds.
 
 ## Signing
 
@@ -88,7 +88,8 @@ To sign requests yourself, `satsio.Sign` builds the `X-SIGNATURE` value.
 ## Errors
 
 A reply that is not 2xx becomes an `*APIError`. It has the HTTP status, the
-API's `error_code`, the message and the request ID.
+API's `error_code`, the message and the request ID. The `Code...` constants
+name the common codes, e.g. `CodeMarketNotFound` and `CodeOrderNotFound`.
 
 ```go
 var apiErr *satsio.APIError
@@ -106,8 +107,10 @@ safe:
 - **Orders:** `PlaceOrder` has no client order ID yet. After a timeout, check
   `OpenOrders` before you send the order again, or you may place it twice.
 - **Withdrawals:** `Withdraw` needs a `ClientWithdrawID` you choose. After a
-  timeout, resend with the **same** ID. If the first request went through,
-  the second is refused (`IsDuplicateWithdraw`), so it never pays out twice.
+  timeout, check `WithdrawHistory` first. If you resend, use the **same** ID,
+  so the server refuses a duplicate (`IsDuplicateWithdraw`). A new ID can pay
+  out twice. A refused duplicate only means the ID was used in the last 24
+  hours: the first request may have gone through or been refused.
 - **Fee changes:** if the fee changed since `EstimateWithdraw`, the server
   refuses with `CodeWithdrawFeeChanged`, and `apiErr.Details` holds the new
   fee. Estimate again, then retry with a **new** `ClientWithdrawID`. The
@@ -115,54 +118,71 @@ safe:
 
 ## Withdrawals
 
-`EstimateWithdraw` and `Withdraw` take the asset's UUID, not its ticker. Get
-it from `Balances`:
+`EstimateWithdraw` and `Withdraw` take the asset's ticker:
 
 ```go
-balances, _ := c.Balances(ctx)
-for _, b := range balances {
-    if b.Asset == "USDT" {
-        est, _ := c.EstimateWithdraw(ctx, satsio.WithdrawEstimateRequest{
-            AssetID: b.AssetID, Network: "TRON", Amount: amount})
-        res, err := c.Withdraw(ctx, satsio.WithdrawRequest{
-            AssetID: b.AssetID, Network: "TRON", ToAddress: to, Amount: amount,
-            ExpectedFee: est.Fee, ClientWithdrawID: "payout-2026-11-16-001"})
-    }
-}
+est, err := c.EstimateWithdraw(ctx, satsio.WithdrawEstimateRequest{
+    Asset: "USDT", Network: "TRON", Amount: amount})
+if err != nil { return err }
+res, err := c.Withdraw(ctx, satsio.WithdrawRequest{
+    Asset: "USDT", Network: "TRON", ToAddress: to, Amount: amount,
+    ExpectedFee: est.Fee, ClientWithdrawID: "payout-2026-11-16-001"})
 ```
+
+`DepositAddress` takes the ticker and the network. If the address it returns
+has a `Memo`, the deposit must include it.
 
 ## Lists
 
 `OpenOrders`, `OrderHistory`, `MyTrades`, `DepositHistory` and
 `WithdrawHistory` return a `Page[T]` with `Items`, `Page`, `TotalCount` and
 `TotalPages`. Pages start at 1 (`Page: 0` also means the first page). A page
-holds at most 100 items.
+holds 50 items unless you set `Limit`, and at most 100.
+
+`From` and `To` can each be left out. `OrderFilter.Status` takes one status,
+or `FilterOpen` or `FilterClosed`.
 
 ## Streams
 
 ```go
-s, err := c.StreamOrders(ctx, "BTC_USDT") // or c.StreamBalances(ctx)
+open := map[uint64]satsio.Order{}
+s, err := c.StreamOrders(ctx, "BTC_USDT") // "" for every market
 if err != nil { return err }
 defer s.Close()
 for s.Next() {
-    o := s.Event()
-    log.Printf("order %d is %s", o.OrderID, o.Status)
+    ev := s.Event()
+    if ev.Snapshot {
+        clear(open) // the snapshot replaces everything you have
+    }
+    for _, o := range ev.Items {
+        if o.Status == satsio.StatusFilled || o.Status == satsio.StatusCanceled {
+            delete(open, o.OrderID)
+        } else {
+            open[o.OrderID] = o
+        }
+    }
 }
 if err := s.Err(); err != nil { return err }
 // Err is nil: the server ended the stream. Reconnect.
 ```
 
-`StreamBalances` sends an event when a trade, deposit or withdrawal changes a
-balance. Placing or cancelling an order sends none, though it moves funds
-between `Available` and `Frozen`: read `Balances` for that.
+The first event is a snapshot of the current state: every open order, or
+every asset's spot balance. Each later event is an update with one item. A
+change made while you connect can be in the snapshot and come again as an
+update, so replace items by key, as above.
 
-In `StreamOrders` events, `Total` is the quote amount filled so far. In REST
-replies it is the order's value: price × amount, or for a market order what
-it has spent.
+`StreamBalances` works the same way, keyed by `Asset`. It sends an update when
+a trade or transfer changes a balance, and when placing or closing an order
+moves funds between `Available` and `Frozen`.
 
-The server ends a stream within 30 s of its key being changed or deleted, and
-when it restarts. The SDK does not reconnect for you. After you reconnect,
-read the REST API for anything you missed.
+The server ends a stream when your client falls behind, within 30 s of its key
+being deleted or losing `read`, and when it restarts. The SDK does not
+reconnect for you. After you reconnect, the new snapshot replaces the old
+state, so you don't need to read the REST API again.
+
+Each server allows 20 order and balance streams per user (all keys together)
+and 100 order book streams per IP address. Over that, opening one gives a 429
+with `CodeTooManyRequests`.
 
 ### Order book
 
@@ -183,8 +203,8 @@ for s.Next() {
 }
 ```
 
-Updates come at most about every 100 ms. Unlike `Depth`, the stream's
-`OrderBook` has no `Sequence`.
+Updates come at most about every 100 ms. Compare `Sequence` only within one
+connection: it can be lower after a reconnect.
 
 ## Values that may be missing
 

@@ -36,7 +36,7 @@ func main() {
 			b.Asset, b.Funding.Balance, b.Spot.Available, b.Spot.Frozen, b.Spot.Total)
 	}
 
-	// One asset. An asset never held is a 404, not a zero balance.
+	// One asset. An unknown asset is a 404.
 	b, err := c.Balance(ctx, *asset)
 	var apiErr *satsio.APIError
 	switch {
@@ -45,7 +45,7 @@ func main() {
 	case err != nil:
 		log.Fatal(err)
 	default:
-		log.Printf("%s spot available %s (asset ID %s)", b.Asset, b.Spot.Available, b.AssetID)
+		log.Printf("%s spot available %s", b.Asset, b.Spot.Available)
 	}
 
 	// Fee rates are fractions: 0.001 is 0.1%. Negative means a rebate.

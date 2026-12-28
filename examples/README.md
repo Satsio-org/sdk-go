@@ -17,7 +17,7 @@ go run ./examples/<name> [flags]
 | [`account`](account/main.go) | Balances (all, and one asset), fee rates, rate-limit use | read | no |
 | [`orders`](orders/main.go) | Place, read and cancel an order; page through order history and fills; retry when rate limited | read, trade | only with `-yes` |
 | [`wallet`](wallet/main.go) | Deposit address and history, withdrawal history, fee estimate, a safe withdrawal with retries | read, withdraw | only with `-send` |
-| [`streams`](streams/main.go) | Live order and balance updates that reconnect and catch up after a gap | read | no |
+| [`streams`](streams/main.go) | A live copy of open orders and balances that reconnects by itself | read | no |
 | [`orderbook`](orderbook/main.go) | A live order book from the depth stream: best prices, spread, every level with `-book` | none | no |
 | [`bot`](bot/main.go) | All of the above together in one small bot | read, trade | only with `-trade` |
 
@@ -34,9 +34,11 @@ size, so it rests in the book; then it cancels it.
   `APIError.RetryAfter` on a 429. Never retry `PlaceOrder` this way: there is
   no client order ID yet, so a resend can place a second order.
 - **Withdrawing safely:** see `withdraw` in [`wallet`](wallet/main.go).
-  - If there was no reply, resend with the same `ClientWithdrawID`.
+  - If there was no reply, check `WithdrawHistory` first. If the withdrawal
+    isn't there, resend with the **same** `ClientWithdrawID`.
   - If the fee changed, estimate again and send with a **new** ID, because
     the server has already used up the old one.
 - **Streams:** see `follow` in [`streams`](streams/main.go).
   - When a stream ends, reconnect with backoff.
-  - After you reconnect, read the REST API for anything you missed.
+  - Each connection starts with a snapshot. Replace your state with it; there
+    is no need to read the REST API again.

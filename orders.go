@@ -17,9 +17,6 @@ type OrderType string
 const (
 	LimitOrder  OrderType = "LIMIT"
 	MarketOrder OrderType = "MARKET"
-	// Stop types only appear on orders placed on the website.
-	StopLimitOrder  OrderType = "STOP-LIMIT"
-	StopMarketOrder OrderType = "STOP-MARKET"
 )
 
 // OrderStatus is an order's state.
@@ -28,9 +25,14 @@ type OrderStatus string
 const (
 	StatusNew             OrderStatus = "NEW"
 	StatusPartiallyFilled OrderStatus = "PARTIALLY_FILLED"
-	StatusPendingCancel   OrderStatus = "PENDING_CANCEL"
 	StatusFilled          OrderStatus = "FILLED"
 	StatusCanceled        OrderStatus = "CANCELED"
+)
+
+// Groups of statuses, for OrderFilter.Status only. No order has these.
+const (
+	FilterOpen   OrderStatus = "open"   // StatusNew and StatusPartiallyFilled
+	FilterClosed OrderStatus = "closed" // StatusFilled and StatusCanceled
 )
 
 var errNoOrderID = errors.New("satsio: order ID is required")
@@ -49,9 +51,9 @@ type PlaceOrderRequest struct {
 	ByTotal  bool
 }
 
-// Order is one of the caller's orders. Which fields are set depends on the
-// call: CreatedAt is zero in CancelOrder's reply, Price is not Valid for a
-// market order, and PostOnly is only set in PlaceOrder's reply.
+// Order is one of the caller's orders. Every call and stream returns the same
+// fields, all set. The NullDecimal ones are not Valid when they don't apply:
+// a market order has no QuoteAmount, for example.
 type Order struct {
 	OrderID      uint64          `json:"order_id"`
 	Symbol       string          `json:"symbol"`
@@ -61,25 +63,26 @@ type Order struct {
 	Amount       NullDecimal     `json:"amount"`
 	FilledAmount decimal.Decimal `json:"filled_amount"`
 	Price        NullDecimal     `json:"price"`
-	// In the quote asset: price × amount, or for a market order what it has
-	// spent. In StreamOrders events, the quote amount filled so far.
-	Total     NullDecimal `json:"total"`
-	PostOnly  bool        `json:"post_only"`
-	CreatedAt time.Time   `json:"created_at"`
+	// QuoteAmount is Price × Amount for a limit order; not Valid for a market order.
+	QuoteAmount NullDecimal `json:"quote_amount"`
+	// FilledQuoteAmount is the quote amount filled so far, before fees.
+	FilledQuoteAmount decimal.Decimal `json:"filled_quote_amount"`
+	PostOnly          bool            `json:"post_only"`
+	CreatedAt         time.Time       `json:"created_at"`
 }
 
 // Trade is one of the caller's fills.
 type Trade struct {
-	TradeID       int64           `json:"trade_id"`
-	OrderID       uint64          `json:"order_id"`
-	Symbol        string          `json:"symbol"`
-	Side          Side            `json:"side"`
-	Price         decimal.Decimal `json:"price"`
-	FilledAmount  decimal.Decimal `json:"filled_amount"`
-	Total         decimal.Decimal `json:"total"`           // quote asset, before fee
-	Fee           decimal.Decimal `json:"fee"`             // quote asset
-	TotalAfterFee decimal.Decimal `json:"total_after_fee"` // buy: total + fee; sell: total − fee
-	CreatedAt     time.Time       `json:"created_at"`
+	TradeID             int64           `json:"trade_id"`
+	OrderID             uint64          `json:"order_id"`
+	Symbol              string          `json:"symbol"`
+	Side                Side            `json:"side"`
+	Price               decimal.Decimal `json:"price"`
+	Amount              decimal.Decimal `json:"amount"`
+	QuoteAmount         decimal.Decimal `json:"quote_amount"`           // price × amount, before fee
+	Fee                 decimal.Decimal `json:"fee"`                    // quote asset
+	QuoteAmountAfterFee decimal.Decimal `json:"quote_amount_after_fee"` // buy: total + fee; sell: total − fee
+	CreatedAt           time.Time       `json:"created_at"`
 }
 
 // Page is one page of a list.
@@ -93,13 +96,15 @@ type Page[T any] struct {
 
 // OrderFilter narrows OpenOrders and OrderHistory. Zero fields are not sent.
 type OrderFilter struct {
-	Symbol   string
-	Side     Side
-	Type     OrderType
-	Status   OrderStatus // OrderHistory only
-	From, To time.Time   // second precision; From alone means the 24 h after it
-	Page     int         // 1-based; 0 means 1
-	Limit    int         // 1 to 100; 0 means the server default
+	Symbol string
+	Side   Side
+	Type   OrderType
+	// Status is one status, FilterOpen or FilterClosed. OpenOrders refuses
+	// the closed ones.
+	Status   OrderStatus
+	From, To time.Time // second precision; either may be left out
+	Page     int       // 1-based; 0 means 1
+	Limit    int       // 1 to 100; 0 means 50
 }
 
 // TradeFilter narrows MyTrades. Zero fields are not sent.
@@ -107,9 +112,9 @@ type TradeFilter struct {
 	Symbol   string
 	Side     Side
 	OrderID  uint64
-	From, To time.Time // From alone means the 24 h after it
+	From, To time.Time // second precision; either may be left out
 	Page     int       // 1-based; 0 means 1
-	Limit    int       // 1 to 100; 0 means 100
+	Limit    int       // 1 to 100; 0 means 50
 }
 
 // PlaceOrder places a limit or market order. It is not safe to resend after
@@ -171,9 +176,8 @@ func (c *Client) cancelMany(ctx context.Context, path string, q url.Values) (int
 	return out.OrdersCancelled, err
 }
 
-// Order returns one order by ID. An open order is always found. A closed one
-// may give a 404 APIError: to look up filled and cancelled orders, use
-// OrderHistory.
+// Order returns one order by ID, open or closed. If the account has no such
+// order, it gives an APIError with CodeOrderNotFound.
 func (c *Client) Order(ctx context.Context, symbol string, orderID uint64) (Order, error) {
 	var out Order
 	if symbol == "" {
@@ -192,7 +196,7 @@ func (c *Client) OpenOrders(ctx context.Context, f OrderFilter) (Page[Order], er
 }
 
 // OrderHistory lists the caller's orders, open and closed, newest first. Set
-// f.Status to narrow it, e.g. StatusFilled or StatusCanceled.
+// f.Status to narrow it, e.g. FilterClosed or StatusFilled.
 func (c *Client) OrderHistory(ctx context.Context, f OrderFilter) (Page[Order], error) {
 	return list[Order](ctx, c, "/orders/history", f.query())
 }
@@ -205,13 +209,7 @@ func (c *Client) MyTrades(ctx context.Context, f TradeFilter) (Page[Trade], erro
 	if f.OrderID != 0 {
 		q.Set("order_id", strconv.FormatUint(f.OrderID, 10))
 	}
-	// This route takes RFC 3339 times, not Unix seconds.
-	if !f.From.IsZero() {
-		q.Set("from", f.From.UTC().Format(time.RFC3339))
-	}
-	if !f.To.IsZero() {
-		q.Set("to", f.To.UTC().Format(time.RFC3339))
-	}
+	setTimes(q, f.From, f.To)
 	setPage(q, f.Page, f.Limit)
 	return list[Trade](ctx, c, "/trades/my", q)
 }
@@ -222,12 +220,7 @@ func (f OrderFilter) query() url.Values {
 	setIf(q, "side", string(f.Side))
 	setIf(q, "type", string(f.Type))
 	setIf(q, "status", string(f.Status))
-	if !f.From.IsZero() {
-		q.Set("from", strconv.FormatInt(f.From.Unix(), 10))
-	}
-	if !f.To.IsZero() {
-		q.Set("to", strconv.FormatInt(f.To.Unix(), 10))
-	}
+	setTimes(q, f.From, f.To)
 	setPage(q, f.Page, f.Limit)
 	return q
 }
@@ -235,6 +228,16 @@ func (f OrderFilter) query() url.Values {
 func setIf(q url.Values, k, v string) {
 	if v != "" {
 		q.Set(k, v)
+	}
+}
+
+// setTimes sends from and to in RFC 3339, as every list route takes them.
+func setTimes(q url.Values, from, to time.Time) {
+	if !from.IsZero() {
+		q.Set("from", from.UTC().Format(time.RFC3339))
+	}
+	if !to.IsZero() {
+		q.Set("to", to.UTC().Format(time.RFC3339))
 	}
 }
 

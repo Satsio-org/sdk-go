@@ -68,7 +68,7 @@ func main() {
 	})
 	check(err)
 	for _, t := range trades.Items {
-		log.Printf("fill %d (order %d) %s %s at %s, fee %s", t.TradeID, t.OrderID, t.Side, t.FilledAmount, t.Price, t.Fee)
+		log.Printf("fill %d (order %d) %s %s at %s, fee %s", t.TradeID, t.OrderID, t.Side, t.Amount, t.Price, t.Fee)
 	}
 }
 

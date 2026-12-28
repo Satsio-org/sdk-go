@@ -38,14 +38,17 @@ func main() {
 	check(err)
 	check(c.SyncTime(ctx))
 
-	addr, err := c.DepositAddress(ctx, *network)
+	addr, err := c.DepositAddress(ctx, *asset, *network)
 	check(err)
-	log.Printf("deposit %s on %s to %s", *asset, addr.Network, addr.Address)
+	log.Printf("deposit %s on %s to %s", addr.Asset, addr.Network, addr.Address)
+	if addr.Memo != nil {
+		log.Printf("the deposit must include the memo %s", *addr.Memo)
+	}
 
 	deposits, err := c.DepositHistory(ctx, satsio.WalletFilter{Asset: *asset, From: time.Now().AddDate(0, -1, 0)})
 	check(err)
 	for _, d := range deposits.Items {
-		log.Printf("deposit %s %s %s on %s: %s", d.CreatedAt, d.Amount, d.Asset, d.Network, d.Status)
+		log.Printf("deposit %s %s %s on %s: %s", d.CreatedAt.Format(time.DateTime), d.Amount, d.Asset, d.Network, d.Status)
 	}
 
 	withdrawals, err := c.WithdrawHistory(ctx, satsio.WalletFilter{Asset: *asset})
@@ -60,11 +63,8 @@ func main() {
 	amt, err := decimal.NewFromString(*amount)
 	check(err)
 
-	// Withdrawals take the asset's UUID, which Balances gives next to its ticker.
-	assetID := findAssetID(ctx, c, *asset)
-
 	est, err := c.EstimateWithdraw(ctx, satsio.WithdrawEstimateRequest{
-		AssetID: assetID, Network: *network, Amount: amt, ToAddress: *to,
+		Asset: *asset, Network: *network, Amount: amt, ToAddress: *to,
 	})
 	check(err)
 	log.Printf("withdrawing %s %s costs %s; %s arrives", est.Amount, est.Asset, est.Fee, est.NetAmount)
@@ -77,7 +77,7 @@ func main() {
 		log.Fatal("-to is required")
 	}
 	res, err := withdraw(ctx, c, satsio.WithdrawRequest{
-		AssetID: assetID, Network: *network, ToAddress: *to, Amount: amt, Memo: *memo,
+		Asset: *asset, Network: *network, ToAddress: *to, Amount: amt, Memo: *memo,
 		ExpectedFee: est.Fee,
 	})
 	check(err)
@@ -85,13 +85,14 @@ func main() {
 }
 
 // withdraw sends a withdrawal and handles the cases a bot must get right:
-//   - no reply (timeout): resend with the SAME ID. If the first one went
-//     through, the server refuses the second (IsDuplicateWithdraw) instead of
-//     paying twice.
+//   - no reply (timeout): look for it in WithdrawHistory. If it isn't there,
+//     resend with the SAME ID: if the first one did reach the server, it
+//     refuses the second (IsDuplicateWithdraw) instead of paying twice.
 //   - fee changed since the estimate: the server has used up the ID, so
 //     estimate again and send with a NEW ID.
 func withdraw(ctx context.Context, c *satsio.Client, r satsio.WithdrawRequest) (satsio.WithdrawResult, error) {
 	r.ClientWithdrawID = newID()
+	started := time.Now()
 	for attempt := 1; ; attempt++ {
 		res, err := c.Withdraw(ctx, r)
 		var apiErr *satsio.APIError
@@ -99,14 +100,15 @@ func withdraw(ctx context.Context, c *satsio.Client, r satsio.WithdrawRequest) (
 		case err == nil:
 			return res, nil
 		case satsio.IsDuplicateWithdraw(err):
-			// An earlier attempt with this ID went through: find it by status.
-			return res, fmt.Errorf("withdrawal %s was already sent; see WithdrawHistory", r.ClientWithdrawID)
+			// An earlier attempt used the ID. It may have gone through or been
+			// refused, so don't send again with a new ID before checking.
+			return res, fmt.Errorf("ID %s was already used; check WithdrawHistory: %w", r.ClientWithdrawID, err)
 		case attempt == 3:
 			return res, err
 		case errors.As(err, &apiErr) && apiErr.Code == satsio.CodeWithdrawFeeChanged:
 			log.Printf("fee changed (%s); estimating again", apiErr.Details)
 			est, err := c.EstimateWithdraw(ctx, satsio.WithdrawEstimateRequest{
-				AssetID: r.AssetID, Network: r.Network, Amount: r.Amount, ToAddress: r.ToAddress,
+				Asset: r.Asset, Network: r.Network, Amount: r.Amount, ToAddress: r.ToAddress,
 			})
 			if err != nil {
 				return res, err
@@ -114,23 +116,38 @@ func withdraw(ctx context.Context, c *satsio.Client, r satsio.WithdrawRequest) (
 			r.ExpectedFee = est.Fee
 			r.ClientWithdrawID = newID()
 		case errors.As(err, &apiErr):
-			return res, err // refused: retrying won't help
+			return res, err // refused; see the error code
 		default:
-			log.Printf("no reply (%v); resending with the same ID", err)
+			log.Printf("no reply (%v); checking the history", err)
+			w, found, err := findWithdrawal(ctx, c, r, started)
+			if err != nil {
+				return res, fmt.Errorf("withdrawal %s may have gone through; check WithdrawHistory: %w", r.ClientWithdrawID, err)
+			}
+			if found {
+				return satsio.WithdrawResult{ID: w.ID, Status: w.Status}, nil
+			}
+			log.Print("not in the history; resending with the same ID")
 		}
 	}
 }
 
-func findAssetID(ctx context.Context, c *satsio.Client, ticker string) string {
-	balances, err := c.Balances(ctx)
-	check(err)
-	for _, b := range balances {
-		if b.Asset == ticker {
-			return b.AssetID
+// findWithdrawal looks for a withdrawal like r made since started. The history
+// does not have the ClientWithdrawID, so it compares the address and amount:
+// if you send equal amounts to one address, tell them apart yourself.
+func findWithdrawal(ctx context.Context, c *satsio.Client, r satsio.WithdrawRequest, started time.Time) (satsio.Withdrawal, bool, error) {
+	p, err := c.WithdrawHistory(ctx, satsio.WalletFilter{
+		Asset: r.Asset, Network: r.Network, Limit: 100,
+		From: started.Add(-time.Minute), // allow for a clock difference
+	})
+	if err != nil {
+		return satsio.Withdrawal{}, false, err
+	}
+	for _, w := range p.Items {
+		if w.ToAddress == r.ToAddress && w.Amount.Equal(r.Amount) {
+			return w, true, nil
 		}
 	}
-	log.Fatalf("no %s balance to withdraw", ticker)
-	return ""
+	return satsio.Withdrawal{}, false, nil
 }
 
 // newID makes a ClientWithdrawID: 1 to 64 characters, unique per withdrawal.

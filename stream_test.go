@@ -11,8 +11,13 @@ import (
 	"time"
 )
 
-// Events copy what backend services/engine/handlers.go publishes, framed the
-// way delivery/sse/manager.go writes them.
+// openOrder is the wire form of an order in the given state.
+func openOrder(id, status, filled, filledQuote string) string {
+	return `{"order_id":` + id + `,"symbol":"BTC_USDT","side":"BUY","type":"LIMIT","status":"` + status +
+		`","price":"100","amount":"1","filled_amount":"` + filled + `","quote_amount":"100","filled_quote_amount":"` +
+		filledQuote + `","post_only":false,"created_at":"2026-11-16T10:00:00Z"}`
+}
+
 func TestStreamOrders(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if !verify(r, nil) || r.RequestURI != "/api/v1/ext/stream/orders?symbol=BTC_USDT" {
@@ -20,12 +25,11 @@ func TestStreamOrders(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, ": connected\n\n"+
-			`data: {"type":"order_update","order":{"order_id":7,"symbol":"BTC_USDT","side":"BUY","status":"NEW",`+
-			`"amount":"1","filled_amount":"0","price":"100","total":"0","type":"LIMIT"}}`+"\n\n"+
+			"event: snapshot\ndata: {\"data\":["+openOrder("7", "NEW", "0", "0")+","+openOrder("8", "NEW", "0", "0")+"]}\n\n"+
 			": keepalive\n\n"+
-			`data: {"type":"something_new","other":{}}`+"\n\n"+ // unknown events are skipped
-			`data: {"type":"order_update","order":{"order_id":7,"symbol":"BTC_USDT","side":"BUY","status":"FILLED",`+
-			`"amount":"1","filled_amount":"1","price":"100","total":"100"}}`+"\n\n")
+			"event: something_new\ndata: {\"other\":{}}\n\n"+ // unknown events are skipped
+			"event: update\ndata: "+openOrder("7", "FILLED", "1", "99.5")+"\n\n"+
+			"event: update\ndata: {\"order_id\":8") // cut off mid-event: dropped
 	})
 	s, err := c.StreamOrders(context.Background(), "BTC_USDT")
 	if err != nil {
@@ -33,23 +37,73 @@ func TestStreamOrders(t *testing.T) {
 	}
 	defer s.Close()
 
-	var got []Order
+	var got []StreamEvent[Order]
 	for s.Next() {
 		got = append(got, s.Event())
 	}
 	if err := s.Err(); err != nil {
 		t.Fatalf("Err = %v, want nil when the server ends the stream", err)
 	}
-	if len(got) != 2 || got[0].Status != StatusNew || got[0].Type != LimitOrder ||
-		got[1].Status != StatusFilled || !got[1].Total.Decimal.Equal(dec("100")) || got[1].Type != "" {
-		t.Errorf("events = %+v", got)
+	if len(got) != 2 {
+		t.Fatalf("events = %+v", got)
+	}
+	if snap := got[0]; !snap.Snapshot || len(snap.Items) != 2 || snap.Items[1].OrderID != 8 || snap.Items[0].Status != StatusNew {
+		t.Errorf("snapshot = %+v", snap)
+	}
+	if up := got[1]; up.Snapshot || len(up.Items) != 1 || up.Items[0].OrderID != 7 || up.Items[0].Status != StatusFilled ||
+		!up.Items[0].FilledQuoteAmount.Equal(dec("99.5")) {
+		t.Errorf("update = %+v", up)
+	}
+}
+
+// Without a symbol the stream covers every market. An empty snapshot is still
+// an event: it says there are no open orders. A big one is a single long line.
+func TestStreamOrdersEveryMarket(t *testing.T) {
+	const n = 10000 // about 2.5 MB
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if !verify(r, nil) || r.RequestURI != "/api/v1/ext/stream/orders" {
+			t.Errorf("bad stream request %s", r.RequestURI)
+		}
+		many := strings.Repeat(openOrder("7", "NEW", "0", "0")+",", n-1) + openOrder("7", "NEW", "0", "0")
+		_, _ = io.WriteString(w, "event: snapshot\ndata: {\"data\":[]}\n\n"+
+			"event: snapshot\ndata: {\"data\":["+many+"]}\n\n")
+	})
+	s, err := c.StreamOrders(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, want := range []int{0, n} {
+		if !s.Next() || !s.Event().Snapshot || len(s.Event().Items) != want {
+			t.Fatalf("got %d items, want a snapshot of %d; err %v", len(s.Event().Items), want, s.Err())
+		}
+	}
+}
+
+func TestStreamBadEvent(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "event: update\ndata: {oops\n\n")
+	})
+	s, err := c.StreamOrders(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Next() || s.Err() == nil {
+		t.Errorf("Next accepted bad JSON: %+v, err %v", s.Event(), s.Err())
 	}
 }
 
 func TestStreamBalancesAndClose(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, ": connected\n\n"+
-			`data: {"type":"balance_update","balance":{"asset":"USDT","available":"90","frozen":"10","total":"100"}}`+"\n\n")
+			`event: snapshot
+data: {"data":[{"asset":"BTC","spot_wallet":{"available":"1","frozen":"0","total":"1"}},{"asset":"USDT","spot_wallet":{"available":"100","frozen":"0","total":"100"}}]}
+
+event: update
+data: {"asset":"USDT","spot_wallet":{"available":"90","frozen":"10","total":"100"}}
+
+`)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done() // stay open like a real stream
 	})
@@ -57,8 +111,12 @@ func TestStreamBalancesAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.Next() || s.Event().Asset != "USDT" || !s.Event().Frozen.Equal(dec("10")) {
-		t.Fatalf("first event = %+v, err %v", s.Event(), s.Err())
+	if !s.Next() || !s.Event().Snapshot || len(s.Event().Items) != 2 || !s.Event().Items[1].Spot.Available.Equal(dec("100")) {
+		t.Fatalf("snapshot = %+v, err %v", s.Event(), s.Err())
+	}
+	if !s.Next() || s.Event().Snapshot || len(s.Event().Items) != 1 || s.Event().Items[0].Asset != "USDT" ||
+		!s.Event().Items[0].Spot.Frozen.Equal(dec("10")) {
+		t.Fatalf("update = %+v, err %v", s.Event(), s.Err())
 	}
 	// Close from another goroutine unblocks Next, and is not an error.
 	time.AfterFunc(20*time.Millisecond, func() { _ = s.Close() })
@@ -98,16 +156,12 @@ func TestStreamOpenErrors(t *testing.T) {
 	})
 	_, err := c.StreamOrders(context.Background(), "NOPE_USDT")
 	var e *APIError
-	if !errors.As(err, &e) || e.Code != CodeStreamSymbolInvalid {
+	if !errors.As(err, &e) || e.Code != CodeInvalidRequest {
 		t.Errorf("err = %v", err)
-	}
-	if _, err := c.StreamOrders(context.Background(), ""); !errors.Is(err, errNoSymbol) {
-		t.Errorf("empty symbol err = %v", err)
 	}
 }
 
-// Messages copy backend delivery/sse/routes.go: the snapshot on connect, then
-// whole books (limited and sorted) as the engine publishes them.
+// Every depth message is a snapshot with the body of GET /depth.
 func TestStreamDepth(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.RequestURI != "/api/v1/ext/stream/depth?limit=5&symbol=BTC_USDT" {
@@ -117,9 +171,9 @@ func TestStreamDepth(t *testing.T) {
 			t.Error("public stream was signed")
 		}
 		_, _ = io.WriteString(w, ": connected\n\n"+
-			`data: {"symbol":"BTC_USDT","asks":[{"price":"101","amount":"1"}],"bids":[{"price":"99","amount":"2"}]}`+"\n\n"+
+			"event: snapshot\n"+`data: {"symbol":"BTC_USDT","sequence":41,"asks":[{"price":"101","amount":"1"}],"bids":[{"price":"99","amount":"2"}]}`+"\n\n"+
 			": keepalive\n\n"+
-			`data: {"symbol":"BTC_USDT","asks":[],"bids":[{"price":"99.5","amount":"0.5"},{"price":"99","amount":"2"}]}`+"\n\n")
+			"event: snapshot\n"+`data: {"symbol":"BTC_USDT","sequence":42,"asks":[],"bids":[{"price":"99.5","amount":"0.5"},{"price":"99","amount":"2"}]}`+"\n\n")
 	})
 	s, err := c.StreamDepth(context.Background(), "BTC_USDT", 5)
 	if err != nil {
@@ -133,7 +187,7 @@ func TestStreamDepth(t *testing.T) {
 	if err := s.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(books) != 2 || books[0].Symbol != "BTC_USDT" || !books[0].Asks[0].Price.Equal(dec("101")) ||
+	if len(books) != 2 || books[0].Sequence != 41 || books[1].Sequence != 42 || books[0].Symbol != "BTC_USDT" || !books[0].Asks[0].Price.Equal(dec("101")) ||
 		len(books[1].Asks) != 0 || !books[1].Bids[0].Price.Equal(dec("99.5")) {
 		t.Errorf("books = %+v", books)
 	}
@@ -141,7 +195,7 @@ func TestStreamDepth(t *testing.T) {
 
 func TestStreamDepthNeedsNoKey(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `data: {"symbol":"X_Y","asks":[],"bids":[]}`+"\n\n")
+		_, _ = io.WriteString(w, "event: snapshot\n"+`data: {"symbol":"X_Y","asks":[],"bids":[]}`+"\n\n")
 	}))
 	defer srv.Close()
 	c, err := New(srv.URL + "/api/v1") // no WithAPIKey
