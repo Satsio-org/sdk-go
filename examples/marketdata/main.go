@@ -46,7 +46,7 @@ func main() {
 		log.Printf("%s has not traded yet", t.Symbol)
 	}
 
-	// Every ticker at once, keyed by symbol.
+	// Every ticker at once, sorted by symbol.
 	all, err := c.Tickers(ctx)
 	check(err)
 	log.Printf("%d tickers", len(all))

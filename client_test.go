@@ -122,8 +122,8 @@ func TestAPIErrors(t *testing.T) {
 			APIError{StatusCode: 401, Code: 3202, Message: "bad signature", RequestID: "r1"}, false, false},
 		{"duplicate withdraw", 409, "", `{"error_code":5006,"message":"dup"}`,
 			APIError{StatusCode: 409, Code: 5006, Message: "dup"}, false, true},
-		{"rate limited", 429, "7", `{"error_code":1001,"message":"slow down"}`,
-			APIError{StatusCode: 429, Code: 1001, Message: "slow down", RetryAfter: 7 * time.Second}, true, false},
+		{"rate limited", 429, "7", `{"error_code":1003,"message":"slow down"}`,
+			APIError{StatusCode: 429, Code: CodeTooManyRequests, Message: "slow down", RetryAfter: 7 * time.Second}, true, false},
 		{"non-json body", 502, "", "Bad Gateway\n",
 			APIError{StatusCode: 502, Message: "Bad Gateway"}, false, false},
 	}

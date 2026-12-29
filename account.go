@@ -9,20 +9,23 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+// SpotWallet is one asset's balance in the spot wallet (trading).
+type SpotWallet struct {
+	Available decimal.Decimal `json:"available"`
+	Frozen    decimal.Decimal `json:"frozen"` // locked in open orders
+	Total     decimal.Decimal `json:"total"`
+}
+
 // Balance is one asset's balance in the funding wallet (deposits and
 // withdrawals) and the spot wallet (trading).
 type Balance struct {
 	Asset            string `json:"asset"`    // ticker, e.g. BTC
-	AssetID          string `json:"asset_id"` // UUID; pass it to EstimateWithdraw and Withdraw
+	AssetID          string `json:"asset_id"` // UUID; no request takes it, they use the ticker
 	BalancePrecision int    `json:"balance_precision"`
 	Funding          struct {
 		Balance decimal.Decimal `json:"balance"`
 	} `json:"funding_wallet"`
-	Spot struct {
-		Available decimal.Decimal `json:"available"`
-		Frozen    decimal.Decimal `json:"frozen"` // locked in open orders
-		Total     decimal.Decimal `json:"total"`
-	} `json:"spot_wallet"`
+	Spot SpotWallet `json:"spot_wallet"`
 }
 
 // FeeRate is the caller's fee rate in one market. Rates are fractions:
@@ -50,17 +53,14 @@ func (c *Client) Balances(ctx context.Context) ([]Balance, error) {
 	return out.Data, err
 }
 
-// Balance returns one asset's balance, e.g. "BTC". An asset the account does
-// not hold gives an APIError; Balances lists every asset it holds.
+// Balance returns one asset's balance, e.g. "BTC". An unknown asset gives a
+// 404 APIError; Balances lists every asset the account holds.
 func (c *Client) Balance(ctx context.Context, asset string) (Balance, error) {
-	var out struct {
-		Data Balance `json:"data"`
-	}
+	var out Balance
 	if asset == "" {
-		return out.Data, errors.New("satsio: asset is required, e.g. BTC")
+		return out, errors.New("satsio: asset is required, e.g. BTC")
 	}
-	err := c.do(ctx, http.MethodGet, "/account/balances/"+url.PathEscape(asset), nil, nil, true, &out)
-	return out.Data, err
+	return out, c.do(ctx, http.MethodGet, "/account/balances/"+url.PathEscape(asset), nil, nil, true, &out)
 }
 
 // Fees returns the caller's fee rates for symbol, or for every market when

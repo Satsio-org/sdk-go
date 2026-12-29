@@ -25,8 +25,8 @@ func (s *Side) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// NullDecimal is a decimal the API may leave out: it sends "" (or null) when
-// there is no value yet, e.g. the last price of a market that has not traded.
+// NullDecimal is a decimal the API may leave out: it sends null when there is
+// no value, e.g. the last price of a market that has not traded.
 type NullDecimal decimal.NullDecimal
 
 // UnmarshalJSON accepts a decimal string or number, "" and null.

@@ -37,9 +37,9 @@ func signedRoute(t *testing.T, routes map[string]string, calls *[]call) http.Han
 func TestAccount(t *testing.T) {
 	const p = "/api/v1/ext"
 	c := newTestClient(t, signedRoute(t, map[string]string{
-		"GET " + p + "/account/balances": `{"success":true,"data":[{"asset_id":"0190-uuid","asset":"BTC","balance_precision":8,
+		"GET " + p + "/account/balances": `{"data":[{"asset_id":"0190-uuid","asset":"BTC","balance_precision":8,
 			"funding_wallet":{"balance":"1.5"},"spot_wallet":{"available":"0.4","frozen":"0.1","total":"0.5"}}]}`,
-		"GET " + p + "/account/balances/BTC":         `{"success":true,"data":{"asset_id":"0190-uuid","funding_wallet":{"balance":"0"},"spot_wallet":{"available":"2","frozen":"0","total":"2"}}}`,
+		"GET " + p + "/account/balances/BTC":         `{"asset_id":"0190-uuid","asset":"BTC","balance_precision":8,"funding_wallet":{"balance":"0"},"spot_wallet":{"available":"2","frozen":"0","total":"2"}}`,
 		"GET " + p + "/account/fees?symbol=BTC_USDT": `[{"symbol":"BTC_USDT","maker_fee":"-0.0001","taker_fee":"0.00099"}]`,
 		"GET " + p + "/account/fees":                 `[]`,
 		"GET " + p + "/account/rate-limit":           `[{"name":"requests","limit":1200,"window_seconds":60,"used":3}]`,
@@ -51,7 +51,7 @@ func TestAccount(t *testing.T) {
 		t.Errorf("Balances = %+v, %v", bs, err)
 	}
 	b, err := c.Balance(ctx, "BTC")
-	if err != nil || !b.Spot.Available.Equal(dec("2")) {
+	if err != nil || b.Asset != "BTC" || !b.Spot.Available.Equal(dec("2")) {
 		t.Errorf("Balance = %+v, %v", b, err)
 	}
 	fees, err := c.Fees(ctx, "BTC_USDT")
@@ -71,13 +71,13 @@ func TestPlaceOrderBody(t *testing.T) {
 	const p = "/api/v1/ext"
 	var calls []call
 	reply := `{"order_id":77,"type":"LIMIT","status":"NEW","symbol":"BTC_USDT","side":"BUY","amount":"0.1",
-		"filled_amount":"0","price":"100","total":"10","post_only":true,"created_at":"2026-11-16T10:00:00Z"}`
+		"filled_amount":"0","price":"100","quote_amount":"10","filled_quote_amount":"0","post_only":true,"created_at":"2026-11-16T10:00:00Z"}`
 	c := newTestClient(t, signedRoute(t, map[string]string{"POST " + p + "/orders": reply}, &calls))
 	ctx := context.Background()
 
 	o, err := c.PlaceOrder(ctx, PlaceOrderRequest{Symbol: "BTC_USDT", Side: Buy, Type: LimitOrder,
 		Amount: dec("0.10"), Price: dec("100.0"), PostOnly: true})
-	if err != nil || o.OrderID != 77 || o.Status != StatusNew || !o.Price.Decimal.Equal(dec("100")) || !o.PostOnly || o.CreatedAt.IsZero() {
+	if err != nil || o.OrderID != 77 || o.Status != StatusNew || !o.Price.Decimal.Equal(dec("100")) || !o.QuoteAmount.Decimal.Equal(dec("10")) || !o.PostOnly || o.CreatedAt.IsZero() {
 		t.Errorf("PlaceOrder = %+v, %v", o, err)
 	}
 	if _, err := c.PlaceOrder(ctx, PlaceOrderRequest{Symbol: "BTC_USDT", Side: Sell, Type: MarketOrder, Amount: dec("5"), ByTotal: true}); err != nil {
@@ -97,24 +97,25 @@ func TestPlaceOrderBody(t *testing.T) {
 func TestOrderCalls(t *testing.T) {
 	const p = "/api/v1/ext"
 	order := `{"order_id":9,"symbol":"BTC_USDT","side":"sell","type":"MARKET","status":"FILLED","price":null,
-		"amount":"1","filled_amount":"1","total":"100","created_at":"2026-11-16T10:00:00Z"}`
+		"amount":"1","filled_amount":"1","quote_amount":null,"filled_quote_amount":"100","post_only":false,"created_at":"2026-11-16T10:00:00Z"}`
 	page := func(items string, page int) string {
 		return `{"data":[` + items + `],"pagination":{"total_count":41,"page":` + strconv.Itoa(page) + `,"limit":20,"total_pages":3}}`
 	}
 	c := newTestClient(t, signedRoute(t, map[string]string{
-		"DELETE " + p + "/orders/9?symbol=BTC_USDT":                                                   `{"order_id":9,"status":"PENDING_CANCEL","symbol":"BTC_USDT","side":"BUY","amount":"1","filled_amount":"0","price":"1","total":"1"}`,
-		"DELETE " + p + "/orders/open?symbol=BTC_USDT":                                                `{"orders_cancelled":3}`,
-		"DELETE " + p + "/orders/all":                                                                 `{"orders_cancelled":5}`,
-		"GET " + p + "/orders/9?symbol=BTC_USDT":                                                      order,
-		"GET " + p + "/orders/open?limit=20&page=2&side=BUY&symbol=BTC_USDT":                          page(order, 2),
-		"GET " + p + "/orders/history?from=1793750400&page=2&status=FILLED&to=1793836800&type=MARKET": page(order, 2),
-		"GET " + p + "/orders/history":                                                                page("", 1),
-		"GET " + p + "/trades/my?from=2026-11-16T00%3A00%3A00Z&order_id=9&page=3":                     page(`{"trade_id":1,"order_id":9,"symbol":"BTC_USDT","side":"BUY","price":"100","filled_amount":"1","total":"100","fee":"0.1","total_after_fee":"100.1","created_at":"2026-11-16T10:00:00Z"}`, 3),
+		"DELETE " + p + "/orders/9?symbol=BTC_USDT":                          `{"order_id":9,"symbol":"BTC_USDT","side":"BUY","type":"LIMIT","status":"CANCELED","price":"1","amount":"1","filled_amount":"0","quote_amount":"1","filled_quote_amount":"0","post_only":false,"created_at":"2026-11-16T10:00:00Z"}`,
+		"DELETE " + p + "/orders/open?symbol=BTC_USDT":                       `{"orders_cancelled":3}`,
+		"DELETE " + p + "/orders/all":                                        `{"orders_cancelled":5}`,
+		"GET " + p + "/orders/9?symbol=BTC_USDT":                             order,
+		"GET " + p + "/orders/open?limit=20&page=2&side=BUY&symbol=BTC_USDT": page(order, 2),
+		"GET " + p + "/orders/history?from=2026-11-04T00%3A00%3A00Z&page=2&status=FILLED&to=2026-11-05T00%3A00%3A00Z&type=MARKET": page(order, 2),
+		"GET " + p + "/orders/history?status=closed":                              page(order, 1),
+		"GET " + p + "/orders/history":                                            page("", 1),
+		"GET " + p + "/trades/my?from=2026-11-16T00%3A00%3A00Z&order_id=9&page=3": page(`{"trade_id":1,"order_id":9,"symbol":"BTC_USDT","side":"BUY","price":"100","amount":"1","quote_amount":"100","fee":"0.1","quote_amount_after_fee":"100.1","created_at":"2026-11-16T10:00:00Z"}`, 3),
 	}, nil))
 	ctx := context.Background()
 
 	o, err := c.CancelOrder(ctx, "BTC_USDT", 9)
-	if err != nil || o.Status != StatusPendingCancel || !o.CreatedAt.IsZero() {
+	if err != nil || o.Status != StatusCanceled || o.CreatedAt.IsZero() {
 		t.Errorf("CancelOrder = %+v, %v", o, err)
 	}
 	if n, err := c.CancelOpenOrders(ctx, "BTC_USDT"); n != 3 || err != nil {
@@ -124,7 +125,7 @@ func TestOrderCalls(t *testing.T) {
 		t.Errorf("CancelAllOrders = %d, %v", n, err)
 	}
 	o, err = c.Order(ctx, "BTC_USDT", 9)
-	if err != nil || o.Side != Sell || o.Price.Valid || o.Type != MarketOrder {
+	if err != nil || o.Side != Sell || o.Price.Valid || o.Type != MarketOrder || o.QuoteAmount.Valid || !o.FilledQuoteAmount.Equal(dec("100")) {
 		t.Errorf("Order = %+v, %v", o, err)
 	}
 
@@ -132,16 +133,20 @@ func TestOrderCalls(t *testing.T) {
 	if err != nil || len(op.Items) != 1 || op.Page != 2 || op.TotalCount != 41 || op.TotalPages != 3 {
 		t.Errorf("OpenOrders = %+v, %v", op, err)
 	}
-	from := time.Unix(1793750400, 0)
+	from := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
 	hp, err := c.OrderHistory(ctx, OrderFilter{Type: MarketOrder, Status: StatusFilled, From: from, To: from.Add(24 * time.Hour), Page: 2})
 	if err != nil || len(hp.Items) != 1 || hp.Page != 2 {
 		t.Errorf("OrderHistory = %+v, %v", hp, err)
+	}
+	if hp, err = c.OrderHistory(ctx, OrderFilter{Status: FilterClosed}); err != nil || len(hp.Items) != 1 {
+		t.Errorf("OrderHistory closed = %+v, %v", hp, err)
 	}
 	if hp, err = c.OrderHistory(ctx, OrderFilter{Page: 1}); err != nil || len(hp.Items) != 0 {
 		t.Errorf("OrderHistory page 1 = %+v, %v", hp, err)
 	}
 	tp, err := c.MyTrades(ctx, TradeFilter{OrderID: 9, From: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC), Page: 3})
-	if err != nil || len(tp.Items) != 1 || !tp.Items[0].TotalAfterFee.Equal(dec("100.1")) || tp.Page != 3 {
+	if err != nil || len(tp.Items) != 1 || !tp.Items[0].Amount.Equal(dec("1")) ||
+		!tp.Items[0].QuoteAmount.Equal(dec("100")) || !tp.Items[0].QuoteAmountAfterFee.Equal(dec("100.1")) || tp.Page != 3 {
 		t.Errorf("MyTrades = %+v, %v", tp, err)
 	}
 }

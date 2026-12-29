@@ -67,8 +67,14 @@ func main() {
 	defer stream.Close()
 	go func() {
 		for stream.Next() {
-			o := stream.Event()
-			log.Printf("stream: order %d %s, filled %s", o.OrderID, o.Status, o.FilledAmount)
+			ev := stream.Event()
+			if ev.Snapshot { // the orders open when the stream connected
+				log.Printf("stream: %d open orders", len(ev.Items))
+				continue
+			}
+			for _, o := range ev.Items {
+				log.Printf("stream: order %d %s, filled %s", o.OrderID, o.Status, o.FilledAmount)
+			}
 		}
 		if err := stream.Err(); err != nil {
 			log.Print("stream: ", err)

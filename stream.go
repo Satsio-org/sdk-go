@@ -11,17 +11,27 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-
-	"github.com/shopspring/decimal"
 )
 
-// BalanceUpdate is a change to one asset's spot balance.
-type BalanceUpdate struct {
-	Asset     string          `json:"asset"` // ticker, e.g. BTC
-	Available decimal.Decimal `json:"available"`
-	Frozen    decimal.Decimal `json:"frozen"`
-	Total     decimal.Decimal `json:"total"`
+// SpotBalance is one asset's spot balance, as StreamBalances sends it.
+type SpotBalance struct {
+	Asset string     `json:"asset"` // ticker, e.g. BTC
+	Spot  SpotWallet `json:"spot_wallet"`
 }
+
+// StreamEvent is one event of StreamOrders or StreamBalances.
+type StreamEvent[T any] struct {
+	// Snapshot true means Items is the whole current state, possibly empty:
+	// drop everything you have and keep Items instead. False means Items is
+	// one changed item: replace your copy of it. A snapshot may already hold
+	// a change that then comes again as an update.
+	Snapshot bool
+	Items    []T
+}
+
+// maxStreamLine bounds one line of a stream. A snapshot is a single line with
+// every open order or asset.
+const maxStreamLine = 16 << 20
 
 // Stream reads live events (Server-Sent Events). Use it like bufio.Scanner:
 //
@@ -29,42 +39,54 @@ type BalanceUpdate struct {
 //	if err := s.Err(); err != nil { ... }
 //
 // Next returns false when the stream ends. Err is nil if the server ended it,
-// which it does within 30 s of the key being deleted or changed, and on
-// restarts: reconnect, and read the REST API for anything missed meanwhile.
+// which it does when the client falls behind, within 30 s of the key being
+// deleted or losing the read permission, and on restarts. Reconnect: the new
+// stream starts with a snapshot that replaces the old state, so there is no
+// need to read the REST API again.
+//
+// Too many open streams give a 429 APIError with CodeTooManyRequests. The
+// limits, per server, are 100 order book streams per IP address, and 20 order
+// and balance streams per user over all keys.
+//
 // It is not safe to call Next from more than one goroutine.
 type Stream[T any] struct {
 	body   io.ReadCloser
 	lines  *bufio.Scanner
-	key    string // the event's payload field, e.g. "order"; "" if the whole message is the event
+	decode decodeFunc[T]
 	ev     T
 	err    error
 	closed atomic.Bool
 }
 
-// StreamOrders streams updates to the caller's orders in one market: new,
-// filled, partly filled and cancelled. Each event is an Order with
-// CreatedAt and PostOnly unset; Type is unset if the server did not send it.
-// In events, Total is the quote amount filled so far, not the order's value
-// as in REST replies.
-func (c *Client) StreamOrders(ctx context.Context, symbol string) (*Stream[Order], error) {
-	if symbol == "" {
-		return nil, errNoSymbol
-	}
-	return openStream[Order](ctx, c, basePath+"/stream/orders", url.Values{"symbol": {symbol}}, "order", true)
+// decodeFunc decodes the data of an event with the given name. It returns
+// false for an event to skip.
+type decodeFunc[T any] func(event string, data []byte) (T, bool, error)
+
+// StreamOrders streams the caller's orders in one market, or in every market
+// when symbol is "". The first event is a snapshot of the open orders; then
+// an update comes each time an order is placed, filled or closed. Keep the
+// orders by OrderID: StatusFilled and StatusCanceled mean it is closed.
+// FilledQuoteAmount is the quote amount filled so far.
+func (c *Client) StreamOrders(ctx context.Context, symbol string) (*Stream[StreamEvent[Order]], error) {
+	q := url.Values{}
+	setIf(q, "symbol", symbol)
+	return openStream(ctx, c, basePath+"/stream/orders", q, true, decodeEvent[Order])
 }
 
-// StreamBalances streams changes to the caller's spot balances from trades,
-// deposits and withdrawals. Placing or cancelling an order sends no event,
-// though it moves funds between available and frozen: read Balances for that.
-func (c *Client) StreamBalances(ctx context.Context) (*Stream[BalanceUpdate], error) {
-	return openStream[BalanceUpdate](ctx, c, basePath+"/stream/balances", nil, "balance", true)
+// StreamBalances streams the caller's spot balances. The first event is a
+// snapshot of every asset; then an update comes each time a balance changes:
+// from trades and transfers, and from placing or closing an order, which
+// moves funds between Available and Frozen.
+func (c *Client) StreamBalances(ctx context.Context) (*Stream[StreamEvent[SpotBalance]], error) {
+	return openStream(ctx, c, basePath+"/stream/balances", nil, true, decodeEvent[SpotBalance])
 }
 
 // StreamDepth streams a market's order book. It needs no API key. Every
 // event is the whole top of the book, not a change: replace your copy with
 // it. The first event is the book as it is when the stream opens; after
 // that, at most one comes about every 100 ms while the book changes.
-// Asks are lowest first, bids highest first; Sequence is not set.
+// Asks are lowest first, bids highest first. Compare Sequence only within one
+// stream: it can be lower after a reconnect.
 //
 // limit is the levels per side: 5, 10, 20, 50, 100 or 500. 0 means 50.
 func (c *Client) StreamDepth(ctx context.Context, symbol string, limit int) (*Stream[OrderBook], error) {
@@ -75,10 +97,37 @@ func (c *Client) StreamDepth(ctx context.Context, symbol string, limit int) (*St
 	if limit != 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	return openStream[OrderBook](ctx, c, basePath+"/stream/depth", q, "", false)
+	return openStream(ctx, c, basePath+"/stream/depth", q, false, decodeBook)
 }
 
-func openStream[T any](ctx context.Context, c *Client, path string, q url.Values, key string, signed bool) (*Stream[T], error) {
+// decodeEvent decodes a snapshot, {"data": [T, ...]}, or an update, one T.
+func decodeEvent[T any](event string, data []byte) (StreamEvent[T], bool, error) {
+	switch event {
+	case "snapshot":
+		var out struct {
+			Data []T `json:"data"`
+		}
+		err := json.Unmarshal(data, &out)
+		return StreamEvent[T]{Snapshot: true, Items: out.Data}, true, err
+	case "update":
+		var item T
+		err := json.Unmarshal(data, &item)
+		return StreamEvent[T]{Items: []T{item}}, true, err
+	}
+	return StreamEvent[T]{}, false, nil
+}
+
+// decodeBook decodes a depth event. Each one is a snapshot of the book.
+func decodeBook(event string, data []byte) (OrderBook, bool, error) {
+	var book OrderBook
+	if event != "snapshot" {
+		return book, false, nil
+	}
+	err := json.Unmarshal(data, &book)
+	return book, true, err
+}
+
+func openStream[T any](ctx context.Context, c *Client, path string, q url.Values, signed bool, decode decodeFunc[T]) (*Stream[T], error) {
 	resp, err := c.send(ctx, http.MethodGet, path, q, nil, signed)
 	if err != nil {
 		return nil, err
@@ -93,36 +142,41 @@ func openStream[T any](ctx context.Context, c *Client, path string, q url.Values
 		return nil, htmlError(http.MethodGet, path, resp)
 	}
 	lines := bufio.NewScanner(resp.Body)
-	lines.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	return &Stream[T]{body: resp.Body, lines: lines, key: key}, nil
+	lines.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
+	return &Stream[T]{body: resp.Body, lines: lines, decode: decode}, nil
 }
 
 // Next waits for the next event. It skips comments (": keepalive") and
 // events of other types.
 func (s *Stream[T]) Next() bool {
+	var event, data string
 	for s.err == nil && s.lines.Scan() {
-		data, ok := strings.CutPrefix(s.lines.Text(), "data: ")
-		if !ok {
-			continue // blank line between events, or a comment
+		line := s.lines.Text()
+		if line != "" {
+			// Every event is an "event:" line and one "data:" line.
+			name, value, _ := strings.Cut(line, ":")
+			value = strings.TrimPrefix(value, " ")
+			switch name {
+			case "event":
+				event = value
+			case "data":
+				data = value
+			}
+			continue // a comment has an empty name
 		}
-		raw := json.RawMessage(data)
-		if s.key != "" {
-			var env map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &env); err != nil {
+		// A blank line ends the event.
+		if data != "" {
+			ev, ok, err := s.decode(event, []byte(data))
+			if err != nil {
 				s.err = fmt.Errorf("satsio: bad stream event: %w", err)
 				return false
 			}
-			if raw, ok = env[s.key]; !ok {
-				continue
+			if ok {
+				s.ev = ev
+				return true
 			}
 		}
-		var ev T
-		if err := json.Unmarshal(raw, &ev); err != nil {
-			s.err = fmt.Errorf("satsio: bad stream event: %w", err)
-			return false
-		}
-		s.ev = ev
-		return true
+		event, data = "", ""
 	}
 	if err := s.lines.Err(); err != nil && s.err == nil && !s.closed.Load() {
 		s.err = fmt.Errorf("satsio: stream: %w", err)

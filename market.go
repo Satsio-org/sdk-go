@@ -3,7 +3,6 @@ package satsio
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -71,6 +70,7 @@ type OrderBook struct {
 
 // PublicTrade is a trade in a market.
 type PublicTrade struct {
+	TradeID     int64           `json:"trade_id"`
 	Price       decimal.Decimal `json:"price"`
 	Amount      decimal.Decimal `json:"amount"`
 	QuoteAmount decimal.Decimal `json:"quote_amount"`
@@ -86,10 +86,11 @@ func (t PublicTrade) Time() time.Time { return time.UnixMicro(t.Timestamp) }
 type KlinesParams struct {
 	Symbol string
 	// Resolution: minutes "1", "5", "15", "30", "60", "240", "720", or
-	// "1D", "2D", "3D", "1W", "1M". The server reads anything else as "1".
+	// "1D" (or "D"), "1W". "1M" is accepted but returns no candles. Anything
+	// else is refused with CodeInvalidRequest.
 	Resolution string
 	From, To   time.Time // From must be before To; second precision
-	Countback  int       // optional: at most this many candles, newest last
+	Limit      int       // optional: keep only the last Limit candles of the window
 }
 
 // Kline is one candle. Time is when it opens.
@@ -111,12 +112,16 @@ func (c *Client) ServerTime(ctx context.Context) (time.Time, error) {
 
 // Markets lists all trading pairs, including disabled ones (IsActive false).
 func (c *Client) Markets(ctx context.Context) ([]Market, error) {
-	var out []Market
-	return out, c.do(ctx, http.MethodGet, "/markets", nil, nil, false, &out)
+	var out struct {
+		Data []Market `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/markets", nil, nil, false, &out)
+	return out.Data, err
 }
 
-// Market returns one trading pair. Unlike Markets, the server leaves its
-// price and volume fields empty; use Ticker for those.
+// Market returns one trading pair. Unlike in Markets, its price and volume
+// fields are never Valid; use Ticker for those. An unknown symbol gives an
+// APIError with CodeMarketNotFound.
 func (c *Client) Market(ctx context.Context, symbol string) (Market, error) {
 	var out Market
 	if symbol == "" {
@@ -127,20 +132,17 @@ func (c *Client) Market(ctx context.Context, symbol string) (Market, error) {
 
 // Ticker returns one market's ticker.
 func (c *Client) Ticker(ctx context.Context, symbol string) (Ticker, error) {
-	var out struct {
-		Data Ticker `json:"data"`
-	}
+	var out Ticker
 	if symbol == "" {
-		return out.Data, errNoSymbol
+		return out, errNoSymbol
 	}
-	err := c.do(ctx, http.MethodGet, "/ticker", url.Values{"symbol": {symbol}}, nil, false, &out)
-	return out.Data, err
+	return out, c.do(ctx, http.MethodGet, "/ticker", url.Values{"symbol": {symbol}}, nil, false, &out)
 }
 
-// Tickers returns the ticker of every listed market, keyed by symbol.
-func (c *Client) Tickers(ctx context.Context) (map[string]Ticker, error) {
+// Tickers returns the ticker of every listed market, sorted by symbol.
+func (c *Client) Tickers(ctx context.Context) ([]Ticker, error) {
 	var out struct {
-		Data map[string]Ticker `json:"data"`
+		Data []Ticker `json:"data"`
 	}
 	err := c.do(ctx, http.MethodGet, "/ticker", nil, nil, false, &out)
 	return out.Data, err
@@ -184,28 +186,25 @@ func (c *Client) Klines(ctx context.Context, p KlinesParams) ([]Kline, error) {
 		"from":       {strconv.FormatInt(p.From.Unix(), 10)},
 		"to":         {strconv.FormatInt(p.To.Unix(), 10)},
 	}
-	if p.Countback > 0 {
-		q.Set("countback", strconv.Itoa(p.Countback))
+	if p.Limit > 0 {
+		q.Set("limit", strconv.Itoa(p.Limit))
 	}
-	// TradingView's format: one array per field.
 	var out struct {
-		S             string `json:"s"`
-		T             []int64
-		O, H, L, C, V []decimal.Decimal
+		Data []struct {
+			Time   int64           `json:"time"` // Unix seconds
+			Open   decimal.Decimal `json:"open"`
+			High   decimal.Decimal `json:"high"`
+			Low    decimal.Decimal `json:"low"`
+			Close  decimal.Decimal `json:"close"`
+			Volume decimal.Decimal `json:"volume"`
+		} `json:"data"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/klines", q, nil, false, &out); err != nil {
 		return nil, err
 	}
-	if out.S == "no_data" {
-		return []Kline{}, nil
-	}
-	n := len(out.T)
-	if out.S != "ok" || len(out.O) != n || len(out.H) != n || len(out.L) != n || len(out.C) != n || len(out.V) != n {
-		return nil, fmt.Errorf("satsio: bad klines response (s=%q, %d times)", out.S, n)
-	}
-	klines := make([]Kline, n)
-	for i := range n {
-		klines[i] = Kline{time.Unix(out.T[i], 0), out.O[i], out.H[i], out.L[i], out.C[i], out.V[i]}
+	klines := make([]Kline, len(out.Data))
+	for i, k := range out.Data {
+		klines[i] = Kline{time.Unix(k.Time, 0), k.Open, k.High, k.Low, k.Close, k.Volume}
 	}
 	return klines, nil
 }

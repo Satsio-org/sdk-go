@@ -1,5 +1,5 @@
-// Command streams follows the key's order updates in one market and its
-// balance changes, reconnecting whenever a stream ends. The key needs read.
+// Command streams keeps a live copy of the key's open orders and spot
+// balances, reconnecting whenever a stream ends. The key needs read.
 //
 //	SATSIO_URL=https://api.satsio.com/api/v1 SATSIO_KEY=... SATSIO_SECRET=... \
 //	  go run ./examples/streams -symbol BTC_USDT
@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	symbol := flag.String("symbol", "BTC_USDT", "market whose orders to follow")
+	symbol := flag.String("symbol", "", "market whose orders to follow; empty for every market")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -36,28 +36,35 @@ func main() {
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
+		open := map[uint64]satsio.Order{}
 		follow(ctx, "orders",
-			func() (*satsio.Stream[satsio.Order], error) { return c.StreamOrders(ctx, *symbol) },
-			func(o satsio.Order) {
-				log.Printf("order %d %s %s: %s of %s filled", o.OrderID, o.Side, o.Status, o.FilledAmount, o.Amount.Decimal)
-			},
-			func() { // after (re)connecting, read what may have changed while away
-				open, err := c.OpenOrders(ctx, satsio.OrderFilter{Symbol: *symbol})
-				if err == nil {
-					log.Printf("orders: %d open", open.TotalCount)
+			func() (*satsio.Stream[satsio.StreamEvent[satsio.Order]], error) { return c.StreamOrders(ctx, *symbol) },
+			func(ev satsio.StreamEvent[satsio.Order]) {
+				if ev.Snapshot { // sent on every connect: replaces everything we have
+					clear(open)
 				}
+				for _, o := range ev.Items {
+					log.Printf("order %d %s %s: %s of %s filled", o.OrderID, o.Side, o.Status, o.FilledAmount, o.Amount.Decimal)
+					if o.Status == satsio.StatusFilled || o.Status == satsio.StatusCanceled {
+						delete(open, o.OrderID)
+					} else {
+						open[o.OrderID] = o
+					}
+				}
+				log.Printf("orders: %d open", len(open))
 			})
 	})
 	wg.Go(func() {
+		balances := map[string]satsio.SpotWallet{}
 		follow(ctx, "balances",
-			func() (*satsio.Stream[satsio.BalanceUpdate], error) { return c.StreamBalances(ctx) },
-			func(b satsio.BalanceUpdate) {
-				log.Printf("balance %s: available %s, frozen %s", b.Asset, b.Available, b.Frozen)
-			},
-			func() {
-				balances, err := c.Balances(ctx)
-				if err == nil {
-					log.Printf("balances: %d assets", len(balances))
+			func() (*satsio.Stream[satsio.StreamEvent[satsio.SpotBalance]], error) { return c.StreamBalances(ctx) },
+			func(ev satsio.StreamEvent[satsio.SpotBalance]) {
+				if ev.Snapshot {
+					clear(balances)
+				}
+				for _, b := range ev.Items {
+					balances[b.Asset] = b.Spot
+					log.Printf("balance %s: available %s, frozen %s", b.Asset, b.Spot.Available, b.Spot.Frozen)
 				}
 			})
 	})
@@ -65,9 +72,10 @@ func main() {
 }
 
 // follow keeps one stream open until ctx ends. The server ends streams on
-// restarts and within 30 s of the key changing, so ending is normal: wait a
-// little (longer after each failure) and open it again.
-func follow[T any](ctx context.Context, name string, open func() (*satsio.Stream[T], error), handle func(T), resync func()) {
+// restarts, when the client falls behind and within 30 s of the key being
+// deleted, so ending is normal: wait a little (longer after each failure) and
+// open it again. The new stream starts with a snapshot, so nothing is missed.
+func follow[T any](ctx context.Context, name string, open func() (*satsio.Stream[T], error), handle func(T)) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		s, err := open()
@@ -76,7 +84,6 @@ func follow[T any](ctx context.Context, name string, open func() (*satsio.Stream
 		} else {
 			log.Printf("%s: connected", name)
 			backoff = time.Second
-			resync()
 			for s.Next() {
 				handle(s.Event())
 			}
