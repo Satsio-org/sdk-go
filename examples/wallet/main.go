@@ -85,7 +85,7 @@ func main() {
 }
 
 // withdraw sends a withdrawal and handles the cases a bot must get right:
-//   - no reply (timeout): look for it in WithdrawHistory. If it isn't there,
+//   - no clear reply (timeout, 5xx or CodeWithdrawUnconfirmed): look for it in WithdrawHistory. If it isn't there,
 //     resend with the SAME ID: if the first one did reach the server, it
 //     refuses the second (IsDuplicateWithdraw) instead of paying twice.
 //   - fee changed since the estimate: the server has used up the ID, so
@@ -103,9 +103,7 @@ func withdraw(ctx context.Context, c *satsio.Client, r satsio.WithdrawRequest) (
 			// An earlier attempt used the ID. It may have gone through or been
 			// refused, so don't send again with a new ID before checking.
 			return res, fmt.Errorf("ID %s was already used; check WithdrawHistory: %w", r.ClientWithdrawID, err)
-		case attempt == 3:
-			return res, err
-		case errors.As(err, &apiErr) && apiErr.Code == satsio.CodeWithdrawFeeChanged:
+		case errors.As(err, &apiErr) && apiErr.Code == satsio.CodeWithdrawFeeChanged && attempt < 3:
 			log.Printf("fee changed (%s); estimating again", apiErr.Details)
 			est, err := c.EstimateWithdraw(ctx, satsio.WithdrawEstimateRequest{
 				Asset: r.Asset, Network: r.Network, Amount: r.Amount, ToAddress: r.ToAddress,
@@ -115,16 +113,16 @@ func withdraw(ctx context.Context, c *satsio.Client, r satsio.WithdrawRequest) (
 			}
 			r.ExpectedFee = est.Fee
 			r.ClientWithdrawID = newID()
-		case errors.As(err, &apiErr):
+		case errors.As(err, &apiErr) && apiErr.StatusCode < 500 && apiErr.Code != satsio.CodeWithdrawUnconfirmed:
 			return res, err // refused; see the error code
 		default:
-			log.Printf("no reply (%v); checking the history", err)
-			w, found, err := findWithdrawal(ctx, c, r, started)
-			if err != nil {
-				return res, fmt.Errorf("withdrawal %s may have gone through; check WithdrawHistory: %w", r.ClientWithdrawID, err)
-			}
+			log.Printf("no clear reply (%v); checking the history", err)
+			w, found, histErr := findWithdrawal(ctx, c, r, started)
 			if found {
 				return satsio.WithdrawResult{ID: w.ID, Status: w.Status}, nil
+			}
+			if histErr != nil || attempt == 3 {
+				return res, fmt.Errorf("withdrawal %s may have gone through; check WithdrawHistory: %w", r.ClientWithdrawID, errors.Join(err, histErr))
 			}
 			log.Print("not in the history; resending with the same ID")
 		}

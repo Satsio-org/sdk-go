@@ -18,6 +18,7 @@ const (
 	CodeIPNotAllowed             = 3204
 	CodePermissionDenied         = 3205
 	CodeDuplicateWithdrawID      = 5006 // client_withdraw_id already used
+	CodeWithdrawUnconfirmed      = 6102 // the withdrawal may have gone through; see Withdraw
 	CodeWithdrawFeeChanged       = 6103 // expected_fee is stale; estimate again
 	CodeInvalidRequest           = 1505 // a parameter or the body is missing or not valid
 	CodeTooManyRequests          = 1003 // rate limit, or too many open streams; see RetryAfter

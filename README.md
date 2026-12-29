@@ -107,7 +107,8 @@ safe:
 - **Orders:** `PlaceOrder` has no client order ID yet. After a timeout, check
   `OpenOrders` before you send the order again, or you may place it twice.
 - **Withdrawals:** `Withdraw` needs a `ClientWithdrawID` you choose. After a
-  timeout, check `WithdrawHistory` first. If you resend, use the **same** ID,
+  timeout, a 5xx error or `CodeWithdrawUnconfirmed` (sent with HTTP 400), the
+  withdrawal may have gone through: check `WithdrawHistory` first. If you resend, use the **same** ID,
   so the server refuses a duplicate (`IsDuplicateWithdraw`). A new ID can pay
   out twice. A refused duplicate only means the ID was used in the last 24
   hours: the first request may have gone through or been refused.

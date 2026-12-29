@@ -21,7 +21,7 @@ func TestWallet(t *testing.T) {
 			"amount":"25.5","created_at":"2026-11-02T00:00:00Z","explorer_url":null}],` + pg + `}`,
 		"GET " + p + "/withdraw/history?network=TRON&status=PENDING": `{"data":[{"id":"w1","asset":"USDT","network":"TRON",
 			"to_address":"Tdst","amount":"10","fee":"1","net_amount":"9","tx_hash":null,"status":"PENDING","memo":null,
-			"error":null,"created_at":"2026-11-02T00:00:00Z","explorer_url":null}],` + pg + `}`,
+			"created_at":"2026-11-02T00:00:00Z","explorer_url":null}],` + pg + `}`,
 		"POST " + p + "/withdraw/estimate": `{"asset":"USDT","network":"TRON","amount":"10","fee":"1","net_amount":"9"}`,
 		"POST " + p + "/withdraw":          `{"id":"w1","status":"PENDING"}`,
 	}, &calls))

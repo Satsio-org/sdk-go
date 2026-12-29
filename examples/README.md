@@ -34,8 +34,8 @@ size, so it rests in the book; then it cancels it.
   `APIError.RetryAfter` on a 429. Never retry `PlaceOrder` this way: there is
   no client order ID yet, so a resend can place a second order.
 - **Withdrawing safely:** see `withdraw` in [`wallet`](wallet/main.go).
-  - If there was no reply, check `WithdrawHistory` first. If the withdrawal
-    isn't there, resend with the **same** `ClientWithdrawID`.
+  - If there was no reply, a 5xx error or `CodeWithdrawUnconfirmed`, check
+    `WithdrawHistory` first. If the withdrawal isn't there, resend with the **same** `ClientWithdrawID`.
   - If the fee changed, estimate again and send with a **new** ID, because
     the server has already used up the old one.
 - **Streams:** see `follow` in [`streams`](streams/main.go).

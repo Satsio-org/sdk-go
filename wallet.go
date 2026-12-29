@@ -48,7 +48,6 @@ type Withdrawal struct {
 	TxHash      *string         `json:"tx_hash"`
 	Status      string          `json:"status"` // PENDING, SUCCESSFUL or FAILED
 	Memo        *string         `json:"memo"`
-	Error       *string         `json:"error"`
 	CreatedAt   time.Time       `json:"created_at"`
 	ExplorerURL *string         `json:"explorer_url"`
 }
@@ -102,7 +101,7 @@ type WithdrawRequest struct {
 	// amount outside the asset's limits, a restricted account, the daily
 	// limit, or CodeWithdrawPriceUnavailable.
 	//
-	// After a timeout or a lost reply, see Withdraw.
+	// After a timeout or an unclear error, see Withdraw.
 	ClientWithdrawID string
 }
 
@@ -150,8 +149,9 @@ func (c *Client) EstimateWithdraw(ctx context.Context, r WithdrawEstimateRequest
 
 // Withdraw sends funds to an address.
 //
-// After a timeout or a lost reply, the withdrawal may have gone through:
-// check WithdrawHistory first. If you then resend, use the same
+// After a timeout, a lost reply, a 5xx APIError or CodeWithdrawUnconfirmed (sent
+// with HTTP 400), the withdrawal may have gone through: check WithdrawHistory
+// first. If you then resend, use the same
 // ClientWithdrawID, so the server refuses a duplicate. A new ID can pay out
 // twice.
 func (c *Client) Withdraw(ctx context.Context, r WithdrawRequest) (WithdrawResult, error) {

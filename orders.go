@@ -81,7 +81,7 @@ type Trade struct {
 	Amount              decimal.Decimal `json:"amount"`
 	QuoteAmount         decimal.Decimal `json:"quote_amount"`           // price × amount, before fee
 	Fee                 decimal.Decimal `json:"fee"`                    // quote asset
-	QuoteAmountAfterFee decimal.Decimal `json:"quote_amount_after_fee"` // buy: total + fee; sell: total − fee
+	QuoteAmountAfterFee decimal.Decimal `json:"quote_amount_after_fee"` // buy: quote amount + fee; sell: quote amount − fee
 	CreatedAt           time.Time       `json:"created_at"`
 }
 
